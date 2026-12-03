@@ -4,10 +4,10 @@ A modern, native Qobuz music downloader built with Rust and Libadwaita, providin
 
 ![Qobuz Downloader Screenshot](assets/screenshot.png)
 
-
 ## Features
 
 ### Authentication
+
 - **Dual Authentication Methods**:
   - Email + Password
   - User ID + Auth Token (recommended)
@@ -16,6 +16,7 @@ A modern, native Qobuz music downloader built with Rust and Libadwaita, providin
 - **Secure Credential Handling**: Passwords are never stored in plain text
 
 ### Download Capabilities
+
 - **Multiple Quality Options**:
   - MP3 320kbps (Format ID: 5)
   - FLAC Lossless (Format ID: 6)
@@ -31,6 +32,7 @@ A modern, native Qobuz music downloader built with Rust and Libadwaita, providin
 - **Automatic Cover Art Caching**: Cover images cached locally for offline display
 
 ### User Interface
+
 - **Login-First Workflow**: Secure authentication before accessing download features
 - **Dashboard View**:
   - URL/ID input for direct downloads
@@ -56,6 +58,7 @@ A modern, native Qobuz music downloader built with Rust and Libadwaita, providin
   - Settings persisted across sessions
 
 ### Technical Architecture
+
 - **Modern Rust**: Built with async/await using Tokio runtime
 - **GNOME HIG Compliant**: Follows GNOME Human Interface Guidelines for consistent UX
 - **Libadwaita Integration**: Native GTK4 + Libadwaita widgets for authentic GNOME look and feel
@@ -66,25 +69,30 @@ A modern, native Qobuz music downloader built with Rust and Libadwaita, providin
 ## Prerequisites
 
 ### System Dependencies
+
 - **GTK4 Development Libraries** (&ge;4.24)
 - **Libadwaita Development Libraries** (&ge;1.10)
 
 #### Ubuntu/Debian:
+
 ```bash
 sudo apt install libgtk-4-dev libadwaita-1-dev
 ```
 
 #### Fedora/RHEL:
+
 ```bash
 sudo dnf install gtk4-devel libadwaita-devel
 ```
 
 #### Arch Linux:
+
 ```bash
 sudo pacman -S gtk4 libadwaita
 ```
 
 ### Qobuz Account
+
 You need an active Qobuz subscription with download privileges. The application supports two authentication methods:
 
 1. **Token-based (Recommended)**: User ID and Authentication Token
@@ -95,22 +103,26 @@ You need an active Qobuz subscription with download privileges. The application 
 ### From Source
 
 1. **Clone the repository**:
+
 ```bash
 git clone https://github.com/your-username/qobuz-downloader.git
 cd qobuz-downloader
 ```
 
 2. **Build the project**:
+
 ```bash
 cargo build --release
 ```
 
 3. **Run the application**:
+
 ```bash
 ./target/release/qobuz-downloader
 ```
 
 ### Using Cargo (Development)
+
 ```bash
 cargo run
 ```
@@ -118,10 +130,13 @@ cargo run
 ## Configuration
 
 ### GNOME Keyring
+
 Credentials are stored securely in the GNOME Keyring. On first launch, you will be prompted to enter your credentials through the login interface.
 
 ### Preferences
+
 The application stores the following settings:
+
 - **Default Quality**: Your preferred audio quality for downloads
 - **Download Directory**: Custom output path for downloaded files
 
@@ -130,23 +145,27 @@ Settings are persisted automatically and can be modified via the Preferences dia
 ## Usage
 
 ### Initial Setup
+
 1. Launch the application
 2. Enter your Qobuz credentials in the login window
 3. Click "Login" to authenticate
 4. Credentials are securely stored in GNOME Keyring for future sessions
 
 ### Dashboard Features
+
 - **URL Input**: Paste Qobuz URLs or IDs directly
 - **Quality Selection**: Choose your preferred audio quality (persisted across sessions)
 - **Download Button**: Start downloading the entered URL/ID
 - **Download Queue**: Monitor active downloads with real-time progress
 
 ### Browse Views
+
 - **Albums**: Click an album result to view full track listing with metadata
 - **Artists**: Browse artist pages with complete discography sorted by release date
 - **Playlists**: View playlist contents with all tracks listed
 
 ### Search Functionality
+
 1. Navigate to the Search view
 2. Enter your search query
 3. Select search scope (Albums, Tracks, or All)
@@ -154,6 +173,7 @@ Settings are persisted automatically and can be modified via the Preferences dia
 5. Click "Download" for immediate download or "Add to Queue" for batch processing
 
 ### Download Queue Management
+
 - **Cancel Individual Downloads**: Click the cancel button next to any queued item
 - **Cancel All Downloads**: Use the "Cancel All" button to stop all active downloads
 - **Clear Queue**: Remove completed/cancelled items from the queue display
@@ -217,6 +237,7 @@ qobuz-downloader/
 ## Dependencies
 
 ### Core Dependencies
+
 - **libadwaita** (&ge;0.9): GTK4-based adaptive UI library for GNOME
 - **qobuz-api** (&ge;1.0): Qobuz API client library
 - **tokio**: Async runtime for non-blocking operations
@@ -231,6 +252,7 @@ qobuz-downloader/
 ## Development
 
 ### Building
+
 ```bash
 # Development build
 cargo build
@@ -240,17 +262,21 @@ cargo build --release
 ```
 
 ### Running Tests
+
 ```bash
 cargo nextest run
 ```
 
 ### Code Formatting
+
 The project uses `rustfmt` with custom configuration:
+
 ```bash
 cargo fmt
 ```
 
 ### Linting
+
 ```bash
 cargo clippy --fix --allow-dirty --all-targets -- -W clippy::pedantic
 ```

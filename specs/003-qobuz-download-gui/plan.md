@@ -1,7 +1,6 @@
 # Implementation Plan: Qobuz Download GUI
 
-**Branch**: `003-qobuz-download-gui` | **Date**: 2026-04-26 | **Spec**: [spec.md](./spec.md)
-**Input**: Feature specification from `/specs/003-qobuz-download-gui/spec.md`
+**Branch**: `003-qobuz-download-gui` | **Date**: 2026-04-26 | **Spec**: [spec.md](./spec.md) **Input**: Feature specification from `/specs/003-qobuz-download-gui/spec.md`
 
 ## Summary
 
@@ -9,25 +8,16 @@ Build a GNOME/Libadwaita desktop application for downloading music from Qobuz. T
 
 ## Technical Context
 
-**Language/Version**: Rust 2024 edition
-**Primary Dependencies**: `gtk4`, `adw` (libadwaita), `qobuz-api` (local path dep), `oo7` (keyring), `async-channel`, `parking_lot`, `serde` + `serde_json`, `tracing` + `tracing-subscriber`, `thiserror`, `anyhow`
-**Omitted from AGENTS.md stack**: `dynosaur` (no dynamic trait objects needed), `rayon` (no CPU-parallel workloads), `crossbeam` (using `async-channel` + `parking_lot` instead), `criterion` (no benchmarks in initial scope)
-**Storage**: XDG directories for preferences (`serde_json`), GNOME Keyring via `oo7` for credentials
-**Testing**: `cargo test`, `tempfile` for test fixtures
-**Target Platform**: Linux desktop with GNOME/Libadwaita
-**Project Type**: Desktop GUI application
-**Performance Goals**: Search results within 3s, UI remains responsive during downloads, progress updates within 1s
-**Constraints**: Max 3 concurrent downloads, no download resume, blocking API library calls must not freeze UI, SIGTERM/SIGINT handlers cancel active downloads and clean up partial files
-**Scale/Scope**: Single-user desktop app, ~15 UI views/dialogs, local filesystem I/O only
+**Language/Version**: Rust 2024 edition **Primary Dependencies**: `gtk4`, `adw` (libadwaita), `qobuz-api` (local path dep), `oo7` (keyring), `async-channel`, `parking_lot`, `serde` + `serde_json`, `tracing` + `tracing-subscriber`, `thiserror`, `anyhow` **Omitted from AGENTS.md stack**: `dynosaur` (no dynamic trait objects needed), `rayon` (no CPU-parallel workloads), `crossbeam` (using `async-channel` + `parking_lot` instead), `criterion` (no benchmarks in initial scope) **Storage**: XDG directories for preferences (`serde_json`), GNOME Keyring via `oo7` for credentials **Testing**: `cargo test`, `tempfile` for test fixtures **Target Platform**: Linux desktop with GNOME/Libadwaita **Project Type**: Desktop GUI application **Performance Goals**: Search results within 3s, UI remains responsive during downloads, progress updates within 1s **Constraints**: Max 3 concurrent downloads, no download resume, blocking API library calls must not freeze UI, SIGTERM/SIGINT handlers cancel active downloads and clean up partial files **Scale/Scope**: Single-user desktop app, ~15 UI views/dialogs, local filesystem I/O only
 
 ## Constitution Check
 
-*GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
+_GATE: Must pass before Phase 0 research. Re-check after Phase 1 design._
 
 The project constitution (`constitution.md`) contains only template placeholders and has not been ratified. No concrete gates to evaluate. The AGENTS.md file provides the de facto project standards:
 
 | Principle | Source | Status |
-|-----------|--------|--------|
+| --- | --- | --- |
 | Group by capability/domain | AGENTS.md | PASS - structure organized by feature (search, download, auth, etc.) |
 | No models/handlers/utils structure | AGENTS.md | PASS - no generic organizational folders |
 | Only `.rs` files, no UI/XML/BLP | AGENTS.md | PASS - programmatic widgets only |

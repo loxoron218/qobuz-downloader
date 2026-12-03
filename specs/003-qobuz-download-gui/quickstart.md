@@ -42,12 +42,12 @@ cargo run
 
 Settings are stored at `$XDG_CONFIG_HOME/qobuz-downloader/settings.json`:
 
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `download_directory` | `~/Music` | Where downloads are saved |
-| `default_quality` | `FLAC 16-bit / 44.1kHz` | Default audio quality |
-| `window_width` | `800` | Saved window width |
-| `window_height` | `600` | Saved window height |
+| Setting              | Default                 | Description               |
+| -------------------- | ----------------------- | ------------------------- |
+| `download_directory` | `~/Music`               | Where downloads are saved |
+| `default_quality`    | `FLAC 16-bit / 44.1kHz` | Default audio quality     |
+| `window_width`       | `800`                   | Saved window width        |
+| `window_height`      | `600`                   | Saved window height       |
 
 Preferences are accessible via the Preferences dialog (gear icon in header).
 

@@ -1,11 +1,8 @@
 # Feature Specification: Qobuz Download GUI
 
-**Feature Branch**: `003-qobuz-download-gui`
-**Created**: 2026-04-26
-**Status**: Draft
-**Input**: User description: "Build an application that allows users to download songs/albums from Qobuz via the API via GUI while using `/home/arch/Downloads/github/qobuz-api`."
+**Feature Branch**: `003-qobuz-download-gui` **Created**: 2026-04-26 **Status**: Draft **Input**: User description: "Build an application that allows users to download songs/albums from Qobuz via the API via GUI while using `/home/arch/Downloads/github/qobuz-api`."
 
-## User Scenarios & Testing *(mandatory)*
+## User Scenarios & Testing _(mandatory)_
 
 ### User Story 1 - Search and Download a Track (Priority: P1)
 
@@ -117,7 +114,7 @@ A user wants to see what is currently downloading, cancel a download, and view r
 - What happens when the user's authentication token expires mid-session? → Automatically re-authenticate silently using stored oo7 credentials; if re-auth fails, prompt user to log in again (see FR-008a)
 - When a search query returns no results → Display an empty-state message indicating no results were found for the query, with a suggestion to try a different search term
 
-## Requirements *(mandatory)*
+## Requirements _(mandatory)_
 
 ### Functional Requirements
 
@@ -147,7 +144,7 @@ A user wants to see what is currently downloading, cancel a download, and view r
 
 ### Key Entities
 
-*See [data-model.md](./data-model.md) for formal type definitions.*
+_See [data-model.md](./data-model.md) for formal type definitions._
 
 - **Search Result**: A collection of tracks, albums, artists, and playlists matching a user query, each with metadata and artwork
 - **Download Task**: An active or completed download operation tracking progress, status, file path, quality, and associated track/album metadata
@@ -156,7 +153,7 @@ A user wants to see what is currently downloading, cancel a download, and view r
 - **Artist View**: A detailed presentation of an artist's name, image, and album catalog listing
 - **Track**: A single audio recording with associated metadata (title, artist, duration, quality capabilities, ISRC)
 
-## Success Criteria *(mandatory)*
+## Success Criteria _(mandatory)_
 
 ### Measurable Outcomes
 

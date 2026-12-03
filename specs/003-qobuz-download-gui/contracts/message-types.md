@@ -26,9 +26,7 @@ This document defines the message contracts for all inter-thread communication i
 
 ## Channel 1: Download Command Channel
 
-**Type**: `async_channel::Sender<DownloadCommand>` / `async_channel::Receiver<DownloadCommand>`
-**Direction**: GUI → Download Worker
-**Capacity**: Bounded(16)
+**Type**: `async_channel::Sender<DownloadCommand>` / `async_channel::Receiver<DownloadCommand>` **Direction**: GUI → Download Worker **Capacity**: Bounded(16)
 
 ### `DownloadCommand`
 
@@ -56,6 +54,7 @@ enum DownloadCommand {
 ```
 
 **Invariants**:
+
 - `Enqueue.id` MUST be unique across all active and queued tasks
 - `Enqueue.output_dir` MUST be an absolute path
 - `Cancel` for unknown `id` is silently ignored
@@ -63,9 +62,7 @@ enum DownloadCommand {
 
 ## Channel 2: Download Event Channel
 
-**Type**: `glib::MainContext::channel<PRIORITY_DEFAULT, DownloadEvent>`
-**Direction**: Download Worker → GUI Thread
-**Capacity**: Unbounded (glib-managed)
+**Type**: `glib::MainContext::channel<PRIORITY_DEFAULT, DownloadEvent>` **Direction**: Download Worker → GUI Thread **Capacity**: Unbounded (glib-managed)
 
 ### `DownloadEvent`
 
@@ -111,6 +108,7 @@ enum DownloadEvent {
 ```
 
 **Invariants**:
+
 - Events for a given `id` arrive in order: `Started` → (`Progress`)* → `Completed` | `Failed` | `Skipped`
 - `Progress.total_bytes` is `None` when the server does not provide Content-Length
 - `ReauthRequired` is sent at most once per auth expiry; GUI handles re-auth globally
@@ -118,9 +116,7 @@ enum DownloadEvent {
 
 ## Channel 3: Search Results
 
-**Type**: `glib::MainContext::channel<PRIORITY_DEFAULT, SearchEvent>`
-**Direction**: Background Thread → GUI Thread
-**Trigger**: User submits search query
+**Type**: `glib::MainContext::channel<PRIORITY_DEFAULT, SearchEvent>` **Direction**: Background Thread → GUI Thread **Trigger**: User submits search query
 
 ### `SearchEvent`
 
@@ -141,13 +137,13 @@ enum SearchEvent {
 ```
 
 **Invariants**:
+
 - Results for a query may arrive after a newer query has been submitted; GUI must discard stale results by comparing `query`
 - `SearchResult` is the type from `qobuz_api::models::search`
 
 ## Channel 4: Browse Results
 
-**Type**: `glib::MainContext::channel<PRIORITY_DEFAULT, BrowseEvent>`
-**Direction**: Background Thread → GUI Thread
+**Type**: `glib::MainContext::channel<PRIORITY_DEFAULT, BrowseEvent>` **Direction**: Background Thread → GUI Thread
 
 ### `BrowseEvent`
 
@@ -177,13 +173,13 @@ enum BrowseEvent {
 ```
 
 **Invariants**:
+
 - Only one browse event is active at a time (user cannot browse two items simultaneously)
 - If user navigates back before event arrives, the event is discarded
 
 ## Channel 5: Auth Events
 
-**Type**: `glib::MainContext::channel<PRIORITY_DEFAULT, AuthEvent>`
-**Direction**: Background Thread → GUI Thread
+**Type**: `glib::MainContext::channel<PRIORITY_DEFAULT, AuthEvent>` **Direction**: Background Thread → GUI Thread
 
 ### `AuthEvent`
 
@@ -210,14 +206,13 @@ enum AuthEvent {
 ```
 
 **Invariants**:
+
 - Auth events are mutually exclusive with GUI interaction (login form is modal)
 - On `ReauthFailed`, GUI transitions to login view with error message
 
 ## Channel 6: Metadata Embedder Contract
 
-**Type**: Direct function call (synchronous, called from download worker thread)
-**Interface Provider**: `qobuz_api::metadata::embedder`
-**Direction**: Download Worker → Embedder (blocking call, no channel needed)
+**Type**: Direct function call (synchronous, called from download worker thread) **Interface Provider**: `qobuz_api::metadata::embedder` **Direction**: Download Worker → Embedder (blocking call, no channel needed)
 
 ### Contract
 
@@ -256,14 +251,17 @@ fn embed_metadata(
 ```
 
 **Pre-conditions**:
+
 - `file_path` MUST point to a valid, fully-downloaded audio file
 - `track` MUST contain at minimum: title, artist, album, track_number, year
 
 **Post-conditions**:
+
 - On success: The file at `file_path` contains ID3v2/Vorbis comment tags matching `track` fields, and cover art if `cover_art_bytes` is `Some`
 - On error: `file_path` is NOT modified (embedder rolls back on failure)
 
 **Error type** (`EmbedderError`):
+
 ```rust
 enum EmbedderError {
     FileNotFound(PathBuf),
