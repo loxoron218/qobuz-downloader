@@ -40,7 +40,10 @@ pub enum StoredCredentials {
 ///
 /// Returns `AppError` if the Tokio runtime cannot be created.
 fn create_runtime() -> Result<Runtime, AppError> {
-    Runtime::new().map_err(|e| Download(format!("Failed to create async runtime: {e}")))
+    Runtime::new().map_err(|e| Download {
+        message: format!("Failed to create async runtime: {e}"),
+        cancelled: false,
+    })
 }
 
 /// Connects to the GNOME Keyring service.

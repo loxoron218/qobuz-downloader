@@ -23,8 +23,13 @@ pub enum AppError {
     #[error("Settings parse error: {0}")]
     SettingsParse(#[from] SerdeError),
     /// Download-specific error.
-    #[error("Download error: {0}")]
-    Download(String),
+    #[error("Download error: {message}")]
+    Download {
+        /// Error description.
+        message: String,
+        /// Whether the download was cancelled by the user.
+        cancelled: bool,
+    },
     /// Operation requires authentication.
     #[error("Not authenticated")]
     NotAuthenticated,

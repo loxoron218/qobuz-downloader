@@ -94,7 +94,10 @@ pub fn handle_enqueued_download<S, R>(
     };
 
     let result = if cancel_flag.load(Relaxed) {
-        Err(Download("Download cancelled".to_string()))
+        Err(Download {
+            message: "Download cancelled".to_string(),
+            cancelled: true,
+        })
     } else {
         execute_download(
             api_service,
@@ -175,10 +178,10 @@ where
 }
 
 /// Checks if an error is a cancellation error.
-fn is_cancelled_error(err: &AppError) -> bool {
+const fn is_cancelled_error(err: &AppError) -> bool {
     match err {
         Api(e) => matches!(e, Canceled),
-        Download(msg) => msg == "Download cancelled",
+        Download { cancelled, .. } => *cancelled,
         _ => false,
     }
 }
@@ -276,10 +279,10 @@ where
                         Some(cancel),
                     )
                     .map_err(AppError::from)?;
-                paths
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| Download("No tracks downloaded for artist".to_string()))
+                paths.into_iter().next().ok_or_else(|| Download {
+                    message: "No tracks downloaded for artist".to_string(),
+                    cancelled: false,
+                })
             }
             Playlist { playlist_id, .. } => {
                 let paths = api
@@ -291,10 +294,10 @@ where
                         Some(cancel),
                     )
                     .map_err(AppError::from)?;
-                paths
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| Download("No tracks downloaded".to_string()))
+                paths.into_iter().next().ok_or_else(|| Download {
+                    message: "No tracks downloaded".to_string(),
+                    cancelled: false,
+                })
             }
             Track { track_id, .. } => {
                 let track = api.get_track(*track_id).map_err(AppError::from)?;
@@ -355,7 +358,10 @@ where
     let mut last_path: Option<PathBuf> = None;
     for (i, &tid) in track_ids.iter().enumerate() {
         if cancel.load(Relaxed) {
-            return Err(Download("Download cancelled".to_string()));
+            return Err(Download {
+                message: "Download cancelled".to_string(),
+                cancelled: true,
+            });
         }
         match api.download_track_cancellable(
             tid,
@@ -368,7 +374,10 @@ where
                 last_path = Some(path);
             }
             Err(Canceled) => {
-                return Err(Download("Download cancelled".to_string()));
+                return Err(Download {
+                    message: "Download cancelled".to_string(),
+                    cancelled: true,
+                });
             }
             Err(e) => {
                 error!(track_id = tid, error = %e, "Failed to download album track");
@@ -377,5 +386,8 @@ where
         let completed = u32::try_from(i).map_or(total, |n| n.saturating_add(1));
         progress_callback(completed, total);
     }
-    last_path.ok_or_else(|| Download("No tracks downloaded".to_string()))
+    last_path.ok_or_else(|| Download {
+        message: "No tracks downloaded".to_string(),
+        cancelled: false,
+    })
 }
