@@ -66,21 +66,7 @@ Group modules by capability/domain. On name collisions, prefer a precise, non-va
 
 ### 2. Error Handling
 
-Library crates use typed enums: `#[derive(Debug)]` plus a hand-written `Display`, `std::error::Error` with `source()`, and explicit `From` impls. Variants carry typed context and keep the cause; no `String`-only payloads. Add context with `map_err` (e.g. attaching a `PathBuf`); use `From` only where no extra context is needed.
-
-Tests use `assert!` / `assert_eq!` and return `()`; a `Result`-returning test uses a concrete typed error or `Box<dyn std::error::Error>`), with no helper macros:
-
-```rust
-#[test]
-fn process_item_success() {
-    let service = make_service();
-    assert_eq!(
-        service.process(ItemId(1)),
-        Some((2, PathBuf::from("/data/item_two"))),
-        "next item after ItemId(1)"
-    );
-}
-```
+Library crates use typed enums: `#[derive(Debug)]` plus a hand-written `Display`, `std::error::Error` with `source()`, and explicit `From` impls. Variants carry typed context and keep the cause. Add context with `map_err` (e.g. attaching a `PathBuf`); use `From` only where no extra context is needed.
 
 Rules: errors in async (Tokio) tasks must be `Send + Sync + 'static`. Binaries use a top-level error enum or `Box<dyn std::error::Error + Send + Sync + 'static>`, report the `Display` + `source()` chain on the locked stderr handle (`std::io::stderr`, handling the write `Result`).
 
@@ -93,7 +79,6 @@ Use the first abstraction that fits — never reach lower for convenience:
 3. `RwLock` (read-heavy) / `Mutex`: 0 alloc, ~3–15 cycles.
 4. `Cow<'a, T>`: 0 alloc on borrowed path. Read-heavy, rarely mutated.
 5. `Box<T>`: 1 alloc. Only to transfer large `Send` values across threads.
-6. `Arc<T>`: 1 alloc + ~10–30 cycles per clone/drop. Last resort for dynamic lifetimes only.
 
 Keep lock scopes minimal and explicit — short critical sections in `{ ... }` blocks, `drop(lock)` before further work. Do not perform I/O or event dispatch while holding a lock:
 
@@ -141,7 +126,7 @@ pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, ParseError> { ... }
 
 1. Never open/close/drop I/O resources on main thread; a worker owns drop + open, main only sends commands.
 2. Never heavy sync work on main thread (image decode, JSON parse, file read, subprocess); decode off-thread, reconstruct the UI object on main.
-3. Never `spawn_local` + `recv().await` for UI updates or async I/O; poll state via `timeout_add_local` (100–500 ms) and drain `mpsc` with `try_recv`. Run async I/O on dedicated threads with a shared `Arc<Runtime>`.
+3. Never block the main thread waiting on async work (`block_on`, `blocking_recv`); awaiting a channel (`recv().await`) inside `spawn_local` is non-blocking and allowed. Prefer draining `mpsc` with `try_recv` on a `timeout_add_local` tick (100–500 ms) for UI updates; run async I/O on dedicated threads.
 4. Never shared broadcast with mixed-speed subscribers; per-subscriber unbounded channels. On `Lagged` continue, on `Closed` break.
 5. Never stale-thread writes; set new state before spawn, workers check id / `is_abandoned()` before cleanup.
 6. Never `yield_now()` spins; `sleep(1 ms)`, `Condvar`, or blocking `recv`.
