@@ -1,6 +1,9 @@
 //! Auth and browse event dispatch for the main window.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, PoisonError},
+};
 
 use {
     async_channel::{Receiver, Sender},
@@ -11,7 +14,6 @@ use {
         gtk::accessible::Property::Label,
         prelude::{AccessibleExtManual, WidgetExt},
     },
-    tracing::{error, info, warn},
 };
 
 use crate::{
@@ -75,9 +77,12 @@ fn handle_auth_event(
 ) {
     match event {
         Authenticated { user_id } => {
-            info!(user_id, "Authentication successful");
+            println!("Authentication successful user_id={user_id}");
             {
-                let mut auth_state = state.auth_state.lock();
+                let mut auth_state = state
+                    .auth_state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 *auth_state = StateAuthenticated {
                     user_id: user_id.clone(),
                 };
@@ -87,9 +92,12 @@ fn handle_auth_event(
             toolbar.set_content(Some(nav_view));
         }
         AuthenticationFailed { error: err_msg } => {
-            error!(error = %err_msg, "Authentication failed");
+            eprintln!("ERROR: Authentication failed error={err_msg}");
             {
-                let mut auth_state = state.auth_state.lock();
+                let mut auth_state = state
+                    .auth_state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 *auth_state = Unauthenticated;
             }
             if !err_msg.is_empty() {
@@ -124,18 +132,18 @@ pub fn attempt_keyring_login(state: &AppState, sender: &Sender<AuthEvent>) {
         let result = perform_keyring_login(&api_service);
         let event = match result {
             Ok(user_id) => {
-                info!(user_id, "Keyring auto-login successful");
+                println!("Keyring auto-login successful user_id={user_id}");
                 Authenticated { user_id }
             }
             Err(err) => {
-                info!(error = %err, "No stored credentials or keyring login failed");
+                println!("No stored credentials or keyring login failed error={err}");
                 AuthenticationFailed {
                     error: String::new(),
                 }
             }
         };
         if let Err(err) = sender.send_blocking(event) {
-            warn!(error = %err, "Failed to send auth event, receiver likely dropped");
+            eprintln!("WARN: Failed to send auth event, receiver likely dropped error={err}");
         }
     }));
 }
@@ -193,7 +201,7 @@ fn handle_browse_event(
         AlbumTracks { album, tracks } => {
             let album_id = album.id.clone().unwrap_or_default();
             let Some(widgets) = pending_albums.remove(&album_id) else {
-                error!(album_id = %album_id, "Received tracks for unknown album page");
+                eprintln!("ERROR: Received tracks for unknown album page album_id={album_id}");
                 return;
             };
             populate_tracks(
@@ -236,7 +244,7 @@ fn handle_browse_event(
             nav_view.push(&page);
         }
         Error { context, error } => {
-            error!(%context, %error, "Browse error");
+            eprintln!("ERROR: Browse error context={context} error={error}");
         }
     }
 }

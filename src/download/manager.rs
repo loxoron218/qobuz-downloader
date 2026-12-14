@@ -7,13 +7,12 @@ use std::{
     collections::HashMap,
     fmt::{Debug, Formatter, Result},
     hash::BuildHasher,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
 use {
     async_channel::{Receiver, Sender, bounded, unbounded},
     libadwaita::gio::spawn_blocking,
-    parking_lot::Mutex,
     qobuz_api::api::service_state::QobuzApiService,
 };
 

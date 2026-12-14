@@ -1,6 +1,6 @@
 //! Login submission handlers for email and token authentication.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use {
     async_channel::Sender,
@@ -10,9 +10,7 @@ use {
         gtk::{Button, Label},
         prelude::{EditableExt, WidgetExt},
     },
-    parking_lot::Mutex,
     qobuz_api::api::service_state::QobuzApiService,
-    tracing::warn,
 };
 
 use crate::auth::session::{
@@ -51,14 +49,14 @@ pub fn handle_email_login(
         let event = match result {
             Ok(user_id) => Authenticated { user_id },
             Err(err) => {
-                warn!(error = %err, "Login failed");
+                eprintln!("WARN: Login failed error={err}");
                 AuthenticationFailed {
                     error: format!("{err}"),
                 }
             }
         };
         if let Err(err) = sender.send_blocking(event) {
-            warn!(error = %err, "Failed to send auth event, receiver likely dropped");
+            eprintln!("WARN: Failed to send auth event, receiver likely dropped error={err}");
         }
     }));
 }
@@ -93,14 +91,14 @@ pub fn handle_token_login(
         let event = match result {
             Ok(user_id) => Authenticated { user_id },
             Err(err) => {
-                warn!(error = %err, "Token login failed");
+                eprintln!("WARN: Token login failed error={err}");
                 AuthenticationFailed {
                     error: format!("{err}"),
                 }
             }
         };
         if let Err(err) = sender.send_blocking(event) {
-            warn!(error = %err, "Failed to send auth event, receiver likely dropped");
+            eprintln!("WARN: Failed to send auth event, receiver likely dropped error={err}");
         }
     }));
 }

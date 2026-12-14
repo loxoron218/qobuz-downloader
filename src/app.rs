@@ -2,10 +2,10 @@
 
 use std::{
     fmt::{Debug, Formatter, Result},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
-use {parking_lot::Mutex, qobuz_api::api::service_state::QobuzApiService, tracing::info};
+use qobuz_api::api::service_state::QobuzApiService;
 
 use crate::{
     auth::session::AuthState,
@@ -28,12 +28,13 @@ pub struct AppState {
 
 impl AppState {
     /// Creates a new `AppState` with the given API service and loaded settings.
+    #[must_use]
     pub fn new(api_service: QobuzApiService) -> Self {
         let settings = load_settings();
-        info!(
-            download_directory = %settings.download_directory.display(),
-            default_quality = %settings.default_quality,
-            "AppState initialized",
+        println!(
+            "AppState initialized download_directory={} default_quality={}",
+            settings.download_directory.display(),
+            settings.default_quality
         );
         Self {
             api_service: Arc::new(Mutex::new(api_service)),

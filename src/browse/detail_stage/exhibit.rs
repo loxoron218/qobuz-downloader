@@ -17,7 +17,6 @@ use {
         prelude::{AccessibleExtManual, BoxExt, TextureExt, WidgetExt},
     },
     qobuz_api::api::content::record_media::Image as ModelImage,
-    tracing::warn,
 };
 
 use crate::cover_art::{bytes_to_texture, fetch_image_bytes};
@@ -201,6 +200,6 @@ fn fetch_cover_art_blocking(url: &str, tx: &Sender<Vec<u8>>) {
         return;
     };
     if tx.send_blocking(bytes).is_err() {
-        warn!(url = %url, "Failed to send image bytes to channel");
+        eprintln!("WARN: Failed to send image bytes to channel url={url}");
     }
 }

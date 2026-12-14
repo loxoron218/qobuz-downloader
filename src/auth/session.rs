@@ -1,15 +1,13 @@
 //! Session management for authentication.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use {
     keyring::{
         StoredCredentials::{self, EmailPassword, Token},
         load, store,
     },
-    parking_lot::Mutex,
     qobuz_api::api::service_state::QobuzApiService,
-    tracing::info,
 };
 
 use crate::{
@@ -73,11 +71,11 @@ pub fn perform_login(
         email: email.to_string(),
         password: password.to_string(),
     })?;
-    let mut api = api_service.lock();
+    let mut api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
     api.login(email, password)?;
     let user_id = extract_user_id(&api);
     drop(api);
-    info!(user_id, "Login successful");
+    println!("Login successful user_id={user_id}");
     Ok(user_id)
 }
 
@@ -107,10 +105,10 @@ pub fn perform_token_login(
         user_id: user_id.to_string(),
         auth_token: auth_token.to_string(),
     })?;
-    let mut api = api_service.lock();
+    let mut api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
     api.login_with_token(user_id, auth_token)?;
     drop(api);
-    info!(user_id, "Token login successful");
+    println!("Token login successful user_id={user_id}");
     Ok(user_id.to_string())
 }
 
@@ -134,7 +132,7 @@ pub fn perform_keyring_login(
 ) -> Result<String, AppError> {
     let creds = load()?.ok_or(NotAuthenticated)?;
     let user_id = authenticate_with_credentials(api_service, &creds)?;
-    info!(user_id, "Keyring login successful");
+    println!("Keyring login successful user_id={user_id}");
     Ok(user_id)
 }
 
@@ -151,7 +149,7 @@ fn authenticate_with_credentials(
     api_service: &Arc<Mutex<QobuzApiService>>,
     creds: &StoredCredentials,
 ) -> Result<String, AppError> {
-    let mut api = api_service.lock();
+    let mut api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
     match creds {
         EmailPassword { email, password } => {
             api.login(email, password)?;

@@ -5,17 +5,15 @@ pub mod artist_spotlight;
 pub mod detail_stage;
 pub mod playlist_collection;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use {
     async_channel::Sender,
     libadwaita::gio::spawn_blocking,
-    parking_lot::Mutex,
     qobuz_api::api::{
         content::records::{Album, Artist, Playlist, Track},
         service_state::QobuzApiService,
     },
-    tracing::{error, info, warn},
 };
 
 /// Events sent from background browse operations to the GUI thread.
@@ -57,7 +55,7 @@ pub enum BrowseEvent {
 /// Sends a browse event over the channel and logs a warning on failure.
 fn send_event(sender: &Sender<BrowseEvent>, event: BrowseEvent) {
     if let Err(e) = sender.send_blocking(event) {
-        warn!(error = %e, "Failed to send browse event");
+        eprintln!("WARN: Failed to send browse event error={e}");
     }
 }
 
@@ -78,12 +76,12 @@ pub fn browse_album(
     sender: Sender<BrowseEvent>,
 ) {
     drop(spawn_blocking(move || {
-        let api = api_service.lock();
+        let api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
 
         let album = match api.get_album(&album_id, Some("track_ids")) {
             Ok(album) => album,
             Err(e) => {
-                error!(album_id = %album_id, error = %e, "Failed to browse album");
+                eprintln!("ERROR: Failed to browse album album_id={album_id} error={e}");
                 send_event(
                     &sender,
                     BrowseEvent::Error {
@@ -97,7 +95,7 @@ pub fn browse_album(
 
         let track_ids = album.track_ids.clone().unwrap_or_default();
 
-        info!(album_id = %album_id, "Album metadata loaded");
+        println!("Album metadata loaded album_id={album_id}");
         send_event(
             &sender,
             BrowseEvent::AlbumMeta {
@@ -110,14 +108,17 @@ pub fn browse_album(
             .filter_map(|&track_id| match api.get_track(track_id) {
                 Ok(track) => Some(track),
                 Err(e) => {
-                    error!(track_id, error = %e, "Failed to fetch track for album");
+                    eprintln!("ERROR: Failed to fetch album track track_id={track_id} error={e}");
                     None
                 }
             })
             .collect();
         drop(api);
 
-        info!(album_id = %album_id, track_count = %tracks.len(), "Album tracks loaded");
+        println!(
+            "Album tracks loaded album_id={album_id} track_count={}",
+            tracks.len()
+        );
         send_event(&sender, BrowseEvent::AlbumTracks { album, tracks });
     }));
 }
@@ -138,12 +139,12 @@ pub fn browse_playlist(
     sender: Sender<BrowseEvent>,
 ) {
     drop(spawn_blocking(move || {
-        let api = api_service.lock();
+        let api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
 
         let playlist = match api.get_playlist(&playlist_id, Some("tracks")) {
             Ok(p) => p,
             Err(e) => {
-                error!(playlist_id = %playlist_id, error = %e, "Failed to browse playlist");
+                eprintln!("ERROR: Failed to browse playlist playlist_id={playlist_id} error={e}");
                 send_event(
                     &sender,
                     BrowseEvent::Error {
@@ -156,7 +157,7 @@ pub fn browse_playlist(
         };
 
         drop(api);
-        info!(playlist_id = %playlist_id, "Playlist loaded");
+        println!("Playlist loaded playlist_id={playlist_id}");
         send_event(&sender, BrowseEvent::Playlist { playlist });
     }));
 }
@@ -177,12 +178,12 @@ pub fn browse_artist(
     sender: Sender<BrowseEvent>,
 ) {
     drop(spawn_blocking(move || {
-        let api = api_service.lock();
+        let api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
 
         let artist = match api.get_artist(artist_id, None) {
             Ok(a) => a,
             Err(e) => {
-                error!(artist_id = %artist_id, error = %e, "Failed to browse artist");
+                eprintln!("ERROR: Failed to browse artist artist_id={artist_id} error={e}");
                 send_event(
                     &sender,
                     BrowseEvent::Error {
@@ -202,7 +203,7 @@ pub fn browse_artist(
                 .map(|a| *a)
                 .collect::<Vec<_>>(),
             Err(e) => {
-                warn!(artist_id = %artist_id, error = %e, "Failed to fetch artist release list");
+                eprintln!("WARN: Failed to fetch artist releases artist_id={artist_id} error={e}");
                 Vec::new()
             }
         };
@@ -213,7 +214,10 @@ pub fn browse_artist(
         });
 
         drop(api);
-        info!(artist_id = %artist_id, album_count = %albums.len(), "Artist detail loaded");
+        println!(
+            "Artist detail loaded artist_id={artist_id} album_count={}",
+            albums.len()
+        );
         send_event(&sender, BrowseEvent::Artist { artist, albums });
     }));
 }

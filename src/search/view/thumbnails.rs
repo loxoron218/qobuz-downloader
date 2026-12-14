@@ -1,6 +1,11 @@
 //! Search cover art fetching and texture application.
 
-use std::{collections::HashMap, hint::black_box, sync::Arc, thread::spawn};
+use std::{
+    collections::HashMap,
+    hint::black_box,
+    sync::{Arc, Mutex, PoisonError},
+    thread::spawn,
+};
 
 use {
     async_channel::{Receiver, SendError, Sender, unbounded},
@@ -10,9 +15,7 @@ use {
         gtk::{Box, Image, Picture, accessible::Property::Label},
         prelude::{AccessibleExtManual, BoxExt, WidgetExt},
     },
-    parking_lot::Mutex,
     qobuz_api::api::service_state::QobuzApiService,
-    tracing::warn,
 };
 
 use crate::{
@@ -98,7 +101,7 @@ fn send_fetched_url(
 ) {
     let url = fetch_cover_url(api_service, id, is_artist);
     if tx.send_blocking((idx, url)).is_err() {
-        warn!(id = %id, "Failed to send cover URL to channel");
+        eprintln!("WARN: Failed to send cover URL to channel id={id}");
     }
 }
 
@@ -239,15 +242,15 @@ fn fetch_artist_cover_url(api_service: &Arc<Mutex<QobuzApiService>>, id: &str) -
     let artist_id = match id.parse::<i32>() {
         Ok(id) => id,
         Err(e) => {
-            warn!(error = %e, id = %id, "Failed to parse artist ID for cover URL");
+            eprintln!("WARN: Failed to parse artist ID for cover URL error={e} id={id}");
             return None;
         }
     };
-    let api = api_service.lock();
+    let api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
     let artist = match api.get_artist(artist_id, None) {
         Ok(a) => a,
         Err(e) => {
-            warn!(error = %e, artist_id = %artist_id, "Failed to fetch artist for cover URL");
+            eprintln!("WARN: Failed to fetch artist for cover URL error={e} artist_id={artist_id}");
             return None;
         }
     };
@@ -259,11 +262,11 @@ fn fetch_artist_cover_url(api_service: &Arc<Mutex<QobuzApiService>>, id: &str) -
 
 /// Fetches playlist cover URL from API.
 fn fetch_playlist_cover_url(api_service: &Arc<Mutex<QobuzApiService>>, id: &str) -> Option<String> {
-    let api = api_service.lock();
+    let api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
     let playlist = match api.get_playlist(id, None) {
         Ok(p) => p,
         Err(e) => {
-            warn!(error = %e, playlist_id = %id, "Failed to fetch playlist for cover URL");
+            eprintln!("WARN: Failed to fetch playlist for cover URL error={e} playlist_id={id}");
             return None;
         }
     };
@@ -285,14 +288,14 @@ fn handle_texture(url: &str, texture: Option<Texture>, pictures: &[Picture]) {
 /// Logs a texture-forward send failure if the channel is closed.
 pub fn log_texture_send_error(result: Result<(), SendError<TextureEvent>>) {
     if let Err(e) = result {
-        warn!(error = %e, "Failed to forward texture load event");
+        eprintln!("WARN: Failed to forward texture load event error={e}");
     }
 }
 
 /// Registers a picture for a cover URL, logging send failures.
 fn register_cover_texture(sender: &Sender<TextureEvent>, url: String, picture: Picture) {
     if let Err(e) = sender.send_blocking(Register { url, picture }) {
-        warn!(error = %e, "Failed to register cover texture");
+        eprintln!("WARN: Failed to register cover texture error={e}");
     }
 }
 

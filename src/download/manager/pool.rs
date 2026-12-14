@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     hash::BuildHasher,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     thread::{Scope, scope},
@@ -12,9 +12,7 @@ use std::{
 
 use {
     async_channel::{Receiver, Sender},
-    parking_lot::Mutex,
     qobuz_api::api::service_state::QobuzApiService,
-    tracing::error,
 };
 
 use crate::download::{
@@ -95,7 +93,7 @@ where
 fn broadcast_shutdown(cmd_sender: &Sender<DownloadCommand>) {
     for _ in 1..WORKER_COUNT {
         if let Err(e) = cmd_sender.send_blocking(Shutdown) {
-            error!(error = %e, "Failed to send shutdown command to worker");
+            eprintln!("ERROR: Failed to send shutdown command to worker error={e}");
         }
     }
 }

@@ -3,7 +3,7 @@
 use std::{
     hint::black_box,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
 };
@@ -28,7 +28,6 @@ use {
         },
         prelude::{AccessibleExtManual, BoxExt, EditableExt},
     },
-    parking_lot::Mutex,
 };
 
 use crate::{
@@ -63,7 +62,7 @@ pub fn handle_key_pressed(
     if key.name().as_deref() != Some("Escape") {
         return Proceed;
     }
-    if *scope.lock() == All {
+    if *scope.lock().unwrap_or_else(PoisonError::into_inner) == All {
         let popped = nav_view.pop();
         for _ in [black_box(popped)] {}
         return Stop;
@@ -78,7 +77,7 @@ pub fn handle_back_clicked(
     nav_view: &NavigationView,
     scope_selector: &DropDown,
 ) {
-    if *scope.lock() == All {
+    if *scope.lock().unwrap_or_else(PoisonError::into_inner) == All {
         let popped = nav_view.pop();
         for _ in [black_box(popped)] {}
         return;
@@ -200,9 +199,9 @@ fn setup_scope_selector(
     let selected_notify = scope_selector.connect_selected_item_notify(move |widget| {
         let idx = widget.selected();
         let new_scope = SearchScope::from_u32(idx);
-        *scope.lock() = new_scope;
+        *scope.lock().unwrap_or_else(PoisonError::into_inner) = new_scope;
 
-        let mut s = settings.lock();
+        let mut s = settings.lock().unwrap_or_else(PoisonError::into_inner);
         s.search_scope = idx;
         drop(s);
 
@@ -224,7 +223,6 @@ fn setup_scope_selector(
 /// * `state` - Shared application state
 /// * `cmd_sender` - Channel sender for download commands
 /// * `browse_sender` - Channel sender for browse events (album navigation)
-#[must_use]
 pub fn build(
     state: &AppState,
     cmd_sender: Sender<DownloadCommand>,
@@ -233,7 +231,11 @@ pub fn build(
     let controller = SearchController::new(Arc::clone(&state.api_service));
     let (search_sender, search_receiver) = unbounded::<SearchEvent>();
 
-    let saved_scope = state.settings.lock().search_scope;
+    let saved_scope = state
+        .settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .search_scope;
     let (toolbar, search_entry, scope_selector, list_box, toast_overlay, header_bar) =
         build_search_scaffold(saved_scope);
 
@@ -328,7 +330,7 @@ fn connect_search_entry(
         if query.trim().is_empty() {
             return;
         }
-        let s = *scope_clone.lock();
+        let s = *scope_clone.lock().unwrap_or_else(PoisonError::into_inner);
         trigger_search(
             &controller_search_started,
             &query,
@@ -350,7 +352,9 @@ fn connect_search_entry(
         if query.trim().is_empty() {
             return;
         }
-        let s = *scope_activate.lock();
+        let s = *scope_activate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         trigger_search(
             &controller_activate,
             &query,

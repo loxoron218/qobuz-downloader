@@ -1,6 +1,9 @@
 //! Search result rows: data rows, indicators, and download actions.
 
-use std::{hint::black_box, sync::Arc};
+use std::{
+    hint::black_box,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use {
     async_channel::Sender,
@@ -16,8 +19,6 @@ use {
         },
         prelude::{AccessibleExtManual, BoxExt, ButtonExt, PopoverExt},
     },
-    parking_lot::Mutex,
-    tracing::warn,
 };
 
 use crate::{
@@ -216,12 +217,12 @@ fn enqueue_from_settings(
     item: &DownloadItem,
 ) {
     let (quality, output_dir) = {
-        let s = settings.lock();
+        let s = settings.lock().unwrap_or_else(PoisonError::into_inner);
         (s.default_quality, s.download_directory.clone())
     };
     let task = DownloadTask::new(item.clone(), quality, output_dir);
     if let Err(err) = cmd_sender.send_blocking(Enqueue { task }) {
-        warn!(error = %err, "Failed to enqueue download");
+        eprintln!("WARN: Failed to enqueue download error={err}");
     }
 }
 

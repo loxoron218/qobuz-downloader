@@ -11,7 +11,7 @@ use std::{
     fmt::{Debug, Formatter, Result},
     hint::black_box,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64},
     },
 };
@@ -32,7 +32,6 @@ use {
         },
     },
     num_traits::AsPrimitive,
-    parking_lot::Mutex,
     qobuz_api::api::service_state::QobuzApiService,
 };
 
@@ -280,7 +279,9 @@ fn setup_results_activation(
             return;
         };
         let position = row.index().unsigned_abs();
-        let items_ref = items_for_gesture.lock();
+        let items_ref = items_for_gesture
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let target = find_item_at_position(&items_ref, position);
         drop(items_ref);
         let Some(target) = target else {
@@ -328,7 +329,7 @@ fn setup_results_activation(
             return Proceed;
         };
         let position = row.index().unsigned_abs();
-        let items_ref = items_for_key.lock();
+        let items_ref = items_for_key.lock().unwrap_or_else(PoisonError::into_inner);
         let target = find_item_at_position(&items_ref, position);
         drop(items_ref);
         let Some(target) = target else {

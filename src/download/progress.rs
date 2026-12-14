@@ -4,11 +4,14 @@ use std::{
     collections::HashMap,
     hash::BuildHasher,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::SystemTime,
 };
 
-use {libadwaita::gtk::gdk::Texture, num_traits::AsPrimitive, parking_lot::Mutex};
+use {libadwaita::gtk::gdk::Texture, num_traits::AsPrimitive};
 
 use crate::{
     audio_quality::Quality,
@@ -257,7 +260,7 @@ pub fn cancel_all_tasks<S>(tasks: &Mutex<HashMap<u64, DownloadTask, S>>)
 where
     S: BuildHasher,
 {
-    let mut map = tasks.lock();
+    let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
     for task in map
         .values_mut()
         .filter(|t| t.status == Active || t.status == Queued)

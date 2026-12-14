@@ -12,13 +12,12 @@ pub mod traversal;
 use std::{
     collections::{HashMap, hash_map::RandomState},
     hash::BuildHasher,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use {
     async_channel::Sender,
     libadwaita::{PreferencesGroup, gio::ListStore},
-    parking_lot::Mutex,
 };
 
 use crate::download::progress::{DownloadCommand, DownloadTask};

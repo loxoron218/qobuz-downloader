@@ -1,12 +1,13 @@
 //! Cover art texture cache with on-demand loading.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use {
     async_channel::Sender,
     libadwaita::{gio::spawn_blocking, gtk::gdk::Texture},
-    parking_lot::Mutex,
-    tracing::warn,
 };
 
 use crate::cover_art::{bytes_to_texture, fetch_image_bytes};
@@ -28,9 +29,8 @@ impl CoverArtCache {
     }
 
     /// Returns a cached texture if available.
-    #[must_use]
     pub fn get(&self, url: &str) -> Option<Texture> {
-        let textures = self.textures.lock();
+        let textures = self.textures.lock().unwrap_or_else(PoisonError::into_inner);
         match textures.get(url) {
             Some(Some(texture)) => Some(texture.clone()),
             _ => None,
@@ -42,7 +42,7 @@ impl CoverArtCache {
     /// If the URL is already cached or currently loading, this is a no-op.
     /// On completion, the result is sent via `sender` as `(url, Option<Texture>)`.
     pub fn start_load(&self, url: String, sender: Sender<(String, Option<Texture>)>) {
-        let mut textures = self.textures.lock();
+        let mut textures = self.textures.lock().unwrap_or_else(PoisonError::into_inner);
         if textures.contains_key(&url) {
             return;
         }
@@ -69,9 +69,14 @@ fn load_and_cache_texture(
     textures: &Arc<Mutex<HashMap<String, Option<Texture>>>>,
 ) {
     let texture = fetch_texture(&url);
-    drop(textures.lock().insert(url.clone(), texture.clone()));
+    drop(
+        textures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(url.clone(), texture.clone()),
+    );
     if let Err(err) = sender.send_blocking((url, texture)) {
-        warn!(error = %err, "Failed to send cover art result");
+        eprintln!("WARN: Failed to send cover art result error={err}");
     }
 }
 

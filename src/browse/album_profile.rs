@@ -1,6 +1,6 @@
 //! Album detail view UI.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use {
     async_channel::Sender,
@@ -12,7 +12,6 @@ use {
         },
         prelude::{AccessibleExtManual, BoxExt, WidgetExt},
     },
-    parking_lot::Mutex,
     qobuz_api::api::content::records::{Album, Track},
 };
 

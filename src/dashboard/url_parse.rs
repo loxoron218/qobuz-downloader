@@ -3,7 +3,6 @@
 use {
     libadwaita::{Toast, ToastOverlay},
     regex::Regex,
-    tracing::warn,
 };
 
 use crate::dashboard::url_parse::ParsedUrl::{Album, Playlist, Track};
@@ -47,7 +46,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
     ) {
         Ok(re) => re,
         Err(e) => {
-            warn!(error = %e, "Failed to compile playlist regex");
+            eprintln!("WARN: Failed to compile playlist regex error={e}");
             return None;
         }
     };
@@ -56,7 +55,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
         match Regex::new("https?:\x2F\x2F(?:play\\.|open\\.)?qobuz\\.com/album/([a-zA-Z0-9-]+)") {
             Ok(re) => re,
             Err(e) => {
-                warn!(error = %e, "Failed to compile album play regex");
+                eprintln!("WARN: Failed to compile album play regex error={e}");
                 return None;
             }
         };
@@ -64,7 +63,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
         match Regex::new("https?:\x2F\x2F(?:play\\.|open\\.)?qobuz\\.com/track/([a-zA-Z0-9-]+)") {
             Ok(re) => re,
             Err(e) => {
-                warn!(error = %e, "Failed to compile track play regex");
+                eprintln!("WARN: Failed to compile track play regex error={e}");
                 return None;
             }
         };
@@ -74,7 +73,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
     ) {
         Ok(re) => re,
         Err(e) => {
-            warn!(error = %e, "Failed to compile old album regex");
+            eprintln!("WARN: Failed to compile old album regex error={e}");
             return None;
         }
     };
@@ -83,7 +82,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
     ) {
         Ok(re) => re,
         Err(e) => {
-            warn!(error = %e, "Failed to compile old track regex");
+            eprintln!("WARN: Failed to compile old track regex error={e}");
             return None;
         }
     };

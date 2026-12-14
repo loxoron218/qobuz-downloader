@@ -1,6 +1,9 @@
 //! Metadata retrieval and download enqueueing for the dashboard.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use {
     async_channel::{Sender, bounded},
@@ -8,9 +11,7 @@ use {
         Toast, ToastOverlay, gio::spawn_blocking, glib::MainContext, gtk::Button,
         prelude::WidgetExt,
     },
-    parking_lot::Mutex,
     qobuz_api::api::service_state::QobuzApiService,
-    tracing::{error, warn},
 };
 
 use crate::{
@@ -52,7 +53,7 @@ fn fetch_album_meta(api: &QobuzApiService, album_id: &str) -> Option<FetchedMeta
     let album = match api.get_album(album_id, None) {
         Ok(a) => a,
         Err(e) => {
-            warn!(error = %e, album_id = %album_id, "Failed to fetch album metadata");
+            eprintln!("WARN: Failed to fetch album metadata error={e} album_id={album_id}");
             return None;
         }
     };
@@ -80,7 +81,7 @@ fn fetch_track_meta(api: &QobuzApiService, track_id: i32) -> Option<FetchedMeta>
     let track = match api.get_track(track_id) {
         Ok(t) => t,
         Err(e) => {
-            warn!(error = %e, track_id = %track_id, "Failed to fetch track metadata");
+            eprintln!("WARN: Failed to fetch track metadata error={e} track_id={track_id}");
             return None;
         }
     };
@@ -108,7 +109,7 @@ fn fetch_playlist_meta(api: &QobuzApiService, playlist_id: &str) -> Option<Fetch
     let playlist = match api.get_playlist(playlist_id, Some("tracks")) {
         Ok(p) => p,
         Err(e) => {
-            warn!(error = %e, playlist_id = %playlist_id, "Failed to fetch playlist metadata");
+            eprintln!("WARN: Playlist metadata fetch failed error={e} playlist_id={playlist_id}");
             return None;
         }
     };
@@ -151,7 +152,7 @@ pub fn fetch_and_enqueue(
     let parsed_spawn = parsed.clone();
 
     drop(spawn_blocking(move || {
-        let api = api_service.lock();
+        let api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
         let meta = match &parsed_spawn {
             Album(id) => fetch_album_meta(&api, id),
             Track(id) => fetch_track_meta(&api, id.parse::<i32>().unwrap_or(0)),
@@ -159,7 +160,7 @@ pub fn fetch_and_enqueue(
         };
         drop(api);
         if let Err(e) = tx.send_blocking(meta) {
-            error!(error = %e, "Failed to send fetched metadata");
+            eprintln!("ERROR: Failed to send fetched metadata error={e}");
         }
     }));
 
@@ -178,7 +179,7 @@ pub fn fetch_and_enqueue(
         let item = build_download_item(&parsed, &meta);
         let task = DownloadTask::new(item, quality, output_dir);
         if let Err(err) = ctx.cmd_sender.send(Enqueue { task }).await {
-            warn!(error = %err, "Failed to enqueue dashboard download");
+            eprintln!("WARN: Failed to enqueue dashboard download error={err}");
         }
     }));
 }

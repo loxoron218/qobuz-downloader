@@ -2,7 +2,7 @@
 
 use std::{
     hint::black_box,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{Arc, Mutex, atomic::AtomicU64},
 };
 
 use {
@@ -18,7 +18,6 @@ use {
         },
         prelude::{AccessibleExtManual, BoxExt, GestureSingleExt, WidgetExt},
     },
-    parking_lot::Mutex,
     qobuz_api::api::{
         content::records::{Album, Artist},
         service_state::QobuzApiService,

@@ -4,7 +4,7 @@ use std::{
     fmt::{Debug, Formatter, Result},
     result::Result as StdResult,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
 };
@@ -12,12 +12,10 @@ use std::{
 use {
     async_channel::Sender,
     libadwaita::gio::spawn_blocking,
-    parking_lot::Mutex,
     qobuz_api::{
         api::{content::records::SearchResult, service_state::QobuzApiService},
         errors::QobuzApiError,
     },
-    tracing::{error, info},
 };
 
 use crate::search::query::{
@@ -143,9 +141,15 @@ fn execute_search_scoped(
     sender: &Sender<SearchEvent>,
 ) {
     let result = match scope {
-        All => api_service.lock().search_catalog(&query, Some(20), None),
+        All => api_service
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .search_catalog(&query, Some(20), None),
         Albums => {
-            let albums = api_service.lock().search_albums(&query, Some(20), None);
+            let albums = api_service
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .search_albums(&query, Some(20), None);
             albums.map(|a| SearchResult {
                 albums: Some(a),
                 artists: None,
@@ -154,7 +158,10 @@ fn execute_search_scoped(
             })
         }
         Tracks => {
-            let tracks = api_service.lock().search_tracks(&query, Some(20), None);
+            let tracks = api_service
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .search_tracks(&query, Some(20), None);
             tracks.map(|t| SearchResult {
                 albums: None,
                 artists: None,
@@ -163,7 +170,10 @@ fn execute_search_scoped(
             })
         }
         Artists => {
-            let artists = api_service.lock().search_artists(&query, Some(20), None);
+            let artists = api_service
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .search_artists(&query, Some(20), None);
             artists.map(|a| SearchResult {
                 albums: None,
                 artists: Some(a),
@@ -172,7 +182,10 @@ fn execute_search_scoped(
             })
         }
         Playlists => {
-            let playlists = api_service.lock().search_playlists(&query, Some(20), None);
+            let playlists = api_service
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .search_playlists(&query, Some(20), None);
             playlists.map(|p| SearchResult {
                 albums: None,
                 artists: None,
@@ -189,7 +202,7 @@ fn execute_search_scoped(
     let event = search_result_to_event(result, query);
 
     if let Err(err) = sender.send_blocking(event) {
-        error!(error = %err, "Failed to send search event");
+        eprintln!("ERROR: Failed to send search event error={err}");
     }
 }
 
@@ -197,7 +210,7 @@ fn execute_search_scoped(
 fn is_stale_query(counter: &Arc<AtomicU64>, query_id: u64, query: &str) -> bool {
     let stale = counter.load(Relaxed) != query_id.saturating_add(1);
     if stale {
-        info!(query = %query, "Discarding stale search result");
+        println!("Discarding stale search result query={query}");
     }
     stale
 }
@@ -209,11 +222,11 @@ fn search_result_to_event(
 ) -> SearchEvent {
     match result {
         Ok(result) => {
-            info!(query = %query, "Search completed");
+            println!("Search completed query={query}");
             Results { query, result }
         }
         Err(err) => {
-            error!(error = %err, query = %query, "Search failed");
+            eprintln!("ERROR: Search failed error={err} query={query}");
             Error {
                 error: format!("{err}"),
             }

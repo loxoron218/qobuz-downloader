@@ -5,7 +5,7 @@ use std::{
     hash::BuildHasher,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     time::SystemTime,
@@ -13,12 +13,10 @@ use std::{
 
 use {
     async_channel::Sender,
-    parking_lot::Mutex,
     qobuz_api::{
         api::service_state::QobuzApiService, errors::QobuzApiError::Canceled,
         metadata::config::MetadataConfig, sanitize::sanitize_filename,
     },
-    tracing::{error, info},
 };
 
 use crate::{
@@ -30,7 +28,7 @@ use crate::{
             DownloadEvent::{self, Completed, Failed, Progress, Started},
             DownloadItem::{self, Album, Artist, Playlist, Track},
             DownloadStatus::{
-                Active, Cancelled, Completed as StatusCompleted, Failed as ItemFailed,
+                self, Active, Cancelled, Completed as StatusCompleted, Failed as ItemFailed,
             },
             DownloadTask,
         },
@@ -44,7 +42,7 @@ pub fn handle_enqueued_download<S, R>(
     evt_sender: &Sender<DownloadEvent>,
     api_service: &Arc<Mutex<QobuzApiService>>,
     tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    cancel_signals: &Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
+    signals: &Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
     task: &DownloadTask,
 ) where
     S: BuildHasher + Send + Sync + 'static,
@@ -52,29 +50,32 @@ pub fn handle_enqueued_download<S, R>(
 {
     let task_id = task.id;
 
-    if tasks
-        .lock()
-        .get(&task_id)
-        .is_some_and(|t| t.status == Cancelled)
     {
-        return;
+        let map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        if map.get(&task_id).is_some_and(|t| t.status == Cancelled) {
+            return;
+        }
     }
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    drop(
-        cancel_signals
-            .lock()
-            .insert(task_id, Arc::clone(&cancel_flag)),
-    );
-
-    drop(tasks.lock().insert(task_id, task.clone()));
-
-    if let Err(err) = evt_sender.send_blocking(Started { id: task_id }) {
-        error!(error = %err, "Failed to send download started event");
+    {
+        let mut guard = signals.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(guard.insert(task_id, Arc::clone(&cancel_flag)));
+    }
+    {
+        let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(map.insert(task_id, task.clone()));
     }
 
-    if let Some(t) = tasks.lock().get_mut(&task_id) {
-        t.status = Active;
+    if let Err(err) = evt_sender.send_blocking(Started { id: task_id }) {
+        eprintln!("ERROR: Failed to send download started event error={err}");
+    }
+
+    {
+        let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(t) = map.get_mut(&task_id) {
+            t.status = Active;
+        }
     }
 
     let evt_sender_clone = evt_sender.clone();
@@ -85,9 +86,10 @@ pub fn handle_enqueued_download<S, R>(
             items_completed,
             total_items: Some(total_items),
         }) {
-            error!(error = %err, "Failed to send progress event");
+            eprintln!("ERROR: Failed to send progress event error={err}");
         }
-        if let Some(t) = tasks_clone.lock().get_mut(&task_id) {
+        let mut map = tasks_clone.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(t) = map.get_mut(&task_id) {
             t.progress.items_completed = items_completed;
             t.progress.total_items = Some(total_items);
         }
@@ -109,17 +111,19 @@ pub fn handle_enqueued_download<S, R>(
         )
     };
 
-    drop(cancel_signals.lock().remove(&task_id));
-
-    let evt_sender_fin = evt_sender.clone();
-    let tasks_fin = Arc::clone(tasks);
-    handle_download_result(&evt_sender_fin, &tasks_fin, task_id, result);
+    drop(
+        signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&task_id),
+    );
+    handle_download_result(evt_sender, tasks, task_id, result);
 }
 
 /// Sends a download event, logging any error if the receiver was dropped.
 fn send_event(evt_sender: &Sender<DownloadEvent>, event: DownloadEvent) {
     if let Err(err) = evt_sender.send_blocking(event) {
-        error!(error = %err, "Failed to send download event");
+        eprintln!("ERROR: Failed to send download event error={err}");
     }
 }
 
@@ -134,23 +138,19 @@ fn handle_download_result<S>(
 {
     match result {
         Ok(path) => {
-            info!(id = task_id, path = %path.display(), "Download completed");
-            let mut map = tasks.lock();
-            if let Some(t) = map.get_mut(&task_id) {
-                t.status = StatusCompleted;
-                t.completed_at = Some(SystemTime::now());
-            }
-            drop(map);
+            let display = path.display();
+            println!("Download completed id={task_id} path={display}");
+            finish_task(tasks, task_id, StatusCompleted, false);
             send_event(evt_sender, Completed { id: task_id });
         }
         Err(err) => {
             let err_str = err.to_string();
             if is_cancelled_error(&err) {
-                info!(id = task_id, error = %err_str, "Download aborted due to cancellation");
+                println!("Download aborted due to cancellation id={task_id} error={err_str}");
                 mark_download_failed(tasks, task_id);
                 return;
             }
-            error!(id = task_id, error = %err_str, "Download failed");
+            eprintln!("ERROR: Download failed id={task_id} error={err_str}");
             mark_download_failed(tasks, task_id);
             send_event(
                 evt_sender,
@@ -163,18 +163,30 @@ fn handle_download_result<S>(
     }
 }
 
+/// Marks a task with a terminal status; optionally preserves an existing Cancelled status.
+pub fn finish_task<S>(
+    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
+    id: u64,
+    status: DownloadStatus,
+    preserve_cancelled: bool,
+) where
+    S: BuildHasher,
+{
+    let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(task) = map.get_mut(&id) {
+        if !preserve_cancelled || task.status != Cancelled {
+            task.status = status;
+        }
+        task.completed_at = Some(SystemTime::now());
+    }
+}
+
 /// Marks a download task as failed in the tasks map, preserving Cancelled status.
 fn mark_download_failed<S>(tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>, task_id: u64)
 where
     S: BuildHasher,
 {
-    let mut map = tasks.lock();
-    if let Some(t) = map.get_mut(&task_id) {
-        if t.status != Cancelled {
-            t.status = ItemFailed;
-        }
-        t.completed_at = Some(SystemTime::now());
-    }
+    finish_task(tasks, task_id, ItemFailed, true);
 }
 
 /// Checks if an error is a cancellation error.
@@ -190,24 +202,22 @@ const fn is_cancelled_error(err: &AppError) -> bool {
 pub fn handle_cancel<S, R>(
     evt_sender: &Sender<DownloadEvent>,
     tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    cancel_signals: &Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
+    signals: &Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
     id: u64,
 ) where
     S: BuildHasher,
     R: BuildHasher,
 {
-    info!(id = id, "Download cancelled");
+    println!("Download cancelled id={id}");
 
-    if let Some(flag) = cancel_signals.lock().get(&id) {
+    if let Some(flag) = signals
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&id)
+    {
         flag.store(true, Relaxed);
     }
-
-    let mut map = tasks.lock();
-    if let Some(t) = map.get_mut(&id) {
-        t.status = Cancelled;
-        t.completed_at = Some(SystemTime::now());
-    }
-    drop(map);
+    finish_task(tasks, id, Cancelled, false);
     send_event(
         evt_sender,
         Failed {
@@ -246,7 +256,7 @@ where
     let format_id: i32 = quality.into();
 
     {
-        let mut api = api_service.lock();
+        let mut api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
         match item {
             Album {
                 album_id,
@@ -301,20 +311,18 @@ where
             }
             Track { track_id, .. } => {
                 let track = api.get_track(*track_id).map_err(AppError::from)?;
-                let album_artist = track
-                    .album
-                    .as_ref()
+                let album = track.album.as_ref();
+                let from_album = album
                     .and_then(|a| a.artist.as_ref())
                     .and_then(|ar| ar.name.as_deref());
                 let performer = track.performer.as_ref().and_then(|p| p.name.as_deref());
-                let artist_name = album_artist.or(performer).unwrap_or("Unknown Artist");
-                let album_title = track
-                    .album
-                    .as_ref()
+                let artist_name = from_album.or(performer).unwrap_or("Unknown Artist");
+                let album_title = album
                     .and_then(|a| a.title.as_deref())
                     .unwrap_or("Unknown Album");
+                let artist_dir = sanitize_filename(artist_name);
                 let track_dir = output_dir
-                    .join(sanitize_filename(artist_name))
+                    .join(&artist_dir)
                     .join(sanitize_filename(album_title));
                 api.download_track_cancellable(
                     *track_id,
@@ -370,9 +378,7 @@ where
             Some(&MetadataConfig::default()),
             Some(cancel),
         ) {
-            Ok(path) => {
-                last_path = Some(path);
-            }
+            Ok(path) => last_path = Some(path),
             Err(Canceled) => {
                 return Err(Download {
                     message: "Download cancelled".to_string(),
@@ -380,7 +386,7 @@ where
                 });
             }
             Err(e) => {
-                error!(track_id = tid, error = %e, "Failed to download album track");
+                eprintln!("ERROR: Failed to download album track track_id={tid} error={e}");
             }
         }
         let completed = u32::try_from(i).map_or(total, |n| n.saturating_add(1));

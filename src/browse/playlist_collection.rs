@@ -1,6 +1,6 @@
 //! Playlist detail view UI.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use {
     async_channel::Sender,
@@ -12,7 +12,6 @@ use {
         },
         prelude::{AccessibleExtManual, BoxExt},
     },
-    parking_lot::Mutex,
     qobuz_api::api::content::records::Playlist,
 };
 

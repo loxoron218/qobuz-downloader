@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     hash::BuildHasher,
     hint::black_box,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
 };
 
 use {
@@ -20,8 +20,6 @@ use {
             WidgetExt,
         },
     },
-    parking_lot::Mutex,
-    tracing::{info, warn},
 };
 
 use crate::{
@@ -35,7 +33,7 @@ use crate::{
         monitor::ledger::build_queue_section,
         progress::{DownloadCommand, DownloadEvent, DownloadTask},
     },
-    preferences::settings::save_settings,
+    preferences::{editor::initial_quality, settings::save_settings},
     shell::{build_content_clamp, wrap_clamp_in_scrolled},
 };
 
@@ -82,7 +80,10 @@ const fn quality_to_combo_index(quality: Quality) -> u32 {
 
 /// Updates the default quality in settings and persists to disk.
 fn update_saved_quality(state: &AppState, quality: Quality) {
-    let mut settings = state.settings.lock();
+    let mut settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     settings.default_quality = quality;
     drop(settings);
     save_current_settings(state);
@@ -90,9 +91,12 @@ fn update_saved_quality(state: &AppState, quality: Quality) {
 
 /// Persists current settings to disk, logging any error silently.
 fn save_current_settings(state: &AppState) {
-    let settings = state.settings.lock();
+    let settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if let Err(err) = save_settings(&settings) {
-        warn!(error = %err, "Failed to save settings");
+        eprintln!("WARN: Failed to save settings error={err}");
     }
 }
 
@@ -171,9 +175,14 @@ where
             return;
         };
         let quality = combo_index_to_quality(quality_combo.selected());
-        info!(quality = %quality, input = %text, "Dashboard download initiated");
+        println!("Dashboard download initiated quality={quality} input={text}");
         update_saved_quality(&state, quality);
-        let output_dir = state.settings.lock().download_directory.clone();
+        let output_dir = state
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .download_directory
+            .clone();
         save_current_settings(&state);
 
         download_button_btn.set_sensitive(false);
@@ -230,10 +239,7 @@ fn build_download_controls(state: &AppState) -> DownloadControls {
         "FLAC 24-bit / 192kHz",
     ]);
 
-    let default_quality = {
-        let settings = state.settings.lock();
-        settings.default_quality
-    };
+    let default_quality = initial_quality(state);
 
     let quality_combo = ComboRow::builder()
         .title("Audio Quality")

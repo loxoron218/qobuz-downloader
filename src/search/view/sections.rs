@@ -2,7 +2,7 @@
 
 use std::{
     hint::black_box,
-    sync::{Arc, atomic::Ordering::Relaxed},
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed},
 };
 
 use {
@@ -16,7 +16,6 @@ use {
         },
         prelude::{AccessibleExtManual, BoxExt, WidgetExt},
     },
-    parking_lot::Mutex,
     qobuz_api::api::content::records::SearchResult,
 };
 
@@ -123,6 +122,7 @@ fn populate_album_items(
     let Some(album_items) = &albums.items else {
         return;
     };
+    let mut guard = items.lock().unwrap_or_else(PoisonError::into_inner);
     for (i, album) in album_items.iter().enumerate() {
         if limit_to_five && i >= 5 {
             break;
@@ -146,7 +146,7 @@ fn populate_album_items(
             .unwrap_or("")
             .to_string();
         let is_explicit = false;
-        items.lock().push(ResultAlbum {
+        guard.push(ResultAlbum {
             id,
             title: title.to_string(),
             artist: artist.to_string(),
@@ -173,6 +173,7 @@ fn populate_artist_items(
     let Some(artist_items) = &artists.items else {
         return;
     };
+    let mut guard = items.lock().unwrap_or_else(PoisonError::into_inner);
     for (i, artist) in artist_items.iter().enumerate() {
         if limit_to_five && i >= 5 {
             break;
@@ -180,7 +181,7 @@ fn populate_artist_items(
         let Some(id) = artist.id else { continue };
         let name = artist.name.as_deref().unwrap_or("Unknown Artist");
         let cover_url = resolve_thumbnail_url(artist.image.as_ref());
-        items.lock().push(ResultArtist {
+        guard.push(ResultArtist {
             id,
             name: name.to_string(),
             cover_url,
@@ -200,6 +201,7 @@ fn populate_playlist_items(
     let Some(playlist_items) = &playlists.items else {
         return;
     };
+    let mut guard = items.lock().unwrap_or_else(PoisonError::into_inner);
     for (i, playlist) in playlist_items.iter().enumerate() {
         if limit_to_five && i >= 5 {
             break;
@@ -208,7 +210,7 @@ fn populate_playlist_items(
         let name = playlist.name.as_deref().unwrap_or("Unknown Playlist");
         let cover_url = playlist.best_image_url(false);
         let is_explicit = false;
-        items.lock().push(ResultPlaylist {
+        guard.push(ResultPlaylist {
             id,
             name: name.to_string(),
             cover_url,
@@ -240,22 +242,32 @@ fn populate_results(ctx: &SearchCtx, result: &SearchResult, query: &str) {
     while let Some(child) = ctx.list_box.first_child() {
         ctx.list_box.remove(&child);
     }
-    ctx.items.lock().clear();
+    ctx.items
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
 
-    let is_all = matches!(*ctx.scope.lock(), All);
+    let is_all = matches!(
+        *ctx.scope.lock().unwrap_or_else(PoisonError::into_inner),
+        All
+    );
 
     populate_track_items(result, &ctx.items, is_all);
     populate_album_items(result, &ctx.items, is_all);
     populate_artist_items(result, &ctx.items, is_all);
     populate_playlist_items(result, &ctx.items, is_all);
 
-    let items_empty = ctx.items.lock().is_empty();
+    let items_empty = ctx
+        .items
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_empty();
     if items_empty {
         show_empty_search_state(&ctx.list_box, query);
         return;
     }
 
-    let items_ref = ctx.items.lock();
+    let items_ref = ctx.items.lock().unwrap_or_else(PoisonError::into_inner);
     let mut current_category = None;
     let mut pending_fetches = Vec::new();
 
@@ -300,6 +312,7 @@ fn populate_track_items(
     let Some(track_items) = &tracks.items else {
         return;
     };
+    let mut guard = items.lock().unwrap_or_else(PoisonError::into_inner);
     for (i, track) in track_items.iter().enumerate() {
         if limit_to_five && i >= 5 {
             break;
@@ -331,7 +344,7 @@ fn populate_track_items(
             .or(track.maximum_sampling_rate)
             .unwrap_or(0.0);
         let is_explicit = track.parental_warning.unwrap_or(false);
-        items.lock().push(Track {
+        guard.push(Track {
             id,
             title: title.to_string(),
             artist: artist.to_string(),

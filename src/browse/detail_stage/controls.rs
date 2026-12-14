@@ -3,7 +3,11 @@
 //! Provides shared header, section, track row, quality selector, and download
 //! control builders used by album, artist, and playlist detail views.
 
-use std::{hint::black_box, path::PathBuf, sync::Arc};
+use std::{
+    hint::black_box,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use {
     async_channel::Sender,
@@ -21,8 +25,6 @@ use {
         },
         prelude::{AccessibleExtManual, BoxExt, ButtonExt, WidgetExt},
     },
-    parking_lot::Mutex,
-    tracing::error,
 };
 
 use crate::{
@@ -320,7 +322,7 @@ pub const fn quality_from_index(index: u32) -> Quality {
 /// * `task` - Download task to enqueue.
 pub fn send_enqueue(cmd_sender: &Sender<DownloadCommand>, task: DownloadTask) {
     if let Err(e) = cmd_sender.send_blocking(Enqueue { task }) {
-        error!(error = %e, "Failed to enqueue download task");
+        eprintln!("ERROR: Failed to enqueue download task error={e}");
     }
 }
 
@@ -373,7 +375,11 @@ pub fn connect_download_click<F>(
     let toast_overlay = toast_overlay.clone();
     let download_handler = button.connect_clicked(move |_| {
         let quality = quality_from_index(quality_dropdown.selected());
-        let base_dir = settings.lock().download_directory.clone();
+        let base_dir = settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .download_directory
+            .clone();
         let toast = Toast::new("Added to download queue");
         toast.set_timeout(2);
         toast_overlay.add_toast(toast);

@@ -7,7 +7,7 @@ use std::{
     hash::BuildHasher,
     hint::black_box,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     time::SystemTime,
@@ -31,8 +31,6 @@ use {
             AccessibleExtManual, BoxExt, ButtonExt, ListModelExt, PreferencesGroupExt, WidgetExt,
         },
     },
-    parking_lot::Mutex,
-    tracing::{error, warn},
 };
 
 use crate::download::{
@@ -184,7 +182,9 @@ fn set_cancel_signals<S>(ids: &[u64], cancel_signals: &Mutex<HashMap<u64, Arc<At
 where
     S: BuildHasher,
 {
-    let mut signals = cancel_signals.lock();
+    let mut signals = cancel_signals
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     for &id in ids {
         signals
             .entry(id)
@@ -207,7 +207,7 @@ fn setup_cancel_all<S, R>(
 {
     let cancel_all_handler = button.connect_clicked(move |_| {
         let ids: Vec<u64> = {
-            let map = tasks.lock();
+            let map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
             map.iter()
                 .filter(|(_, t)| matches!(t.status, Queued | Active))
                 .map(|(id, _)| *id)
@@ -239,7 +239,7 @@ fn handle_event<S>(
 {
     match event {
         Started { id } => {
-            let map = tasks.lock();
+            let map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(task) = map.get(id) {
                 let row = DownloadRowData {
                     task: task.clone(),
@@ -258,7 +258,7 @@ fn handle_event<S>(
             items_completed,
             total_items,
         } => {
-            let mut map = tasks.lock();
+            let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(task) = map.get_mut(id) {
                 task.progress.items_completed = *items_completed;
                 task.progress.total_items = *total_items;
@@ -267,7 +267,7 @@ fn handle_event<S>(
             refresh_model_item(model, *id, tasks);
         }
         Completed { id, .. } => {
-            let mut map = tasks.lock();
+            let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(task) = map.get_mut(id) {
                 task.status = StatusCompleted;
                 task.completed_at = Some(SystemTime::now());
@@ -277,11 +277,11 @@ fn handle_event<S>(
         }
         Failed { id, error } => {
             if error.contains("cancelled") {
-                warn!(task_id = id, error = %error, "Download cancelled by user");
+                eprintln!("WARN: Download cancelled by user task_id={id} error={error}");
             } else {
-                error!(task_id = id, error = %error, "Download failed");
+                eprintln!("ERROR: Download failed task_id={id} error={error}");
             }
-            let mut map = tasks.lock();
+            let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(task) = map.get_mut(id).filter(|t| t.status != Cancelled) {
                 task.status = ItemFailed;
             }

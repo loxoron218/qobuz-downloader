@@ -3,22 +3,18 @@
 use std::{
     hint::black_box,
     path::PathBuf,
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, PoisonError, Weak},
 };
 
-use {
-    libadwaita::{
-        ActionRow, ComboRow, PreferencesDialog, PreferencesGroup, PreferencesPage,
-        gio::{Cancellable, File},
-        glib::{Error, WeakRef},
-        gtk::{Align::Center, Button, FileDialog, StringList, Window, accessible::Property::Label},
-        prelude::{
-            AccessibleExtManual, ActionRowExt, AdwDialogExt, ButtonExt, ComboRowExt, FileExt, IsA,
-            ObjectExt, PreferencesDialogExt, PreferencesGroupExt, PreferencesPageExt,
-        },
+use libadwaita::{
+    ActionRow, ComboRow, PreferencesDialog, PreferencesGroup, PreferencesPage,
+    gio::{Cancellable, File},
+    glib::{Error, WeakRef},
+    gtk::{Align::Center, Button, FileDialog, StringList, Window, accessible::Property::Label},
+    prelude::{
+        AccessibleExtManual, ActionRowExt, AdwDialogExt, ButtonExt, ComboRowExt, FileExt, IsA,
+        ObjectExt, PreferencesDialogExt, PreferencesGroupExt, PreferencesPageExt,
     },
-    parking_lot::Mutex,
-    tracing::{info, warn},
 };
 
 use crate::{
@@ -27,6 +23,23 @@ use crate::{
     auth::{keyring::delete, session::AuthState::Unauthenticated},
     preferences::settings::save_settings,
 };
+
+/// Reads the stored default audio quality from the shared settings.
+///
+/// # Arguments
+///
+/// * `state` - Shared application state holding the settings
+///
+/// # Returns
+///
+/// * `Quality` - The stored default audio quality
+pub fn initial_quality(state: &AppState) -> Quality {
+    state
+        .settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .default_quality
+}
 
 /// Maps a `Quality` value to the `ComboRow` selected index.
 const fn quality_to_index(quality: Quality) -> u32 {
@@ -56,7 +69,10 @@ fn on_folder_selected(
 ) {
     let Ok(file) = result else { return };
     let Some(path) = file.path() else { return };
-    selected_dir.lock().clone_from(&path);
+    selected_dir
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone_from(&path);
     dir_row.set_subtitle(&path.display().to_string());
 }
 
@@ -77,7 +93,10 @@ fn connect_folder_picker(
         let file_dialog = FileDialog::new();
         file_dialog.set_title("Select Download Directory");
 
-        let dir_path = selected_dir.lock().to_path_buf();
+        let dir_path = selected_dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .to_path_buf();
         if let Some(parent) = dir_path.parent() {
             file_dialog.set_initial_folder(Some(&File::for_path(parent)));
         }
@@ -88,6 +107,23 @@ fn connect_folder_picker(
         });
     });
     for _ in [black_box(browse_clicked)] {}
+}
+
+/// Returns the selected download directory as a display string for the directory row subtitle.
+///
+/// # Arguments
+///
+/// * `selected_dir` - Shared selected directory path
+///
+/// # Returns
+///
+/// * `String` - Display form of the selected directory
+fn directory_subtitle(selected_dir: &Arc<Mutex<PathBuf>>) -> String {
+    selected_dir
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .display()
+        .to_string()
 }
 
 /// Builds and returns a `PreferencesDialog`.
@@ -119,7 +155,10 @@ pub fn build(
         .build();
 
     let dir_path = {
-        let settings = state.settings.lock();
+        let settings = state
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         settings.download_directory.clone()
     };
 
@@ -127,7 +166,7 @@ pub fn build(
 
     let directory_row = ActionRow::builder()
         .title("Download Directory")
-        .subtitle(selected_dir.lock().display().to_string())
+        .subtitle(directory_subtitle(&selected_dir))
         .css_classes(["directory-row"])
         .tooltip_text("Download directory setting")
         .build();
@@ -148,10 +187,7 @@ pub fn build(
         "FLAC 24-bit / 192kHz",
     ]);
 
-    let default_quality = {
-        let settings = state.settings.lock();
-        settings.default_quality
-    };
+    let default_quality = initial_quality(state);
 
     let quality_row = ComboRow::builder()
         .title("Default Audio Quality")
@@ -220,21 +256,23 @@ fn save_preferences_from_dialog(
     selected_dir: &Arc<Mutex<PathBuf>>,
     quality_row: &ComboRow,
 ) {
-    let mut settings = state.settings.lock();
-    let dir = selected_dir.lock();
+    let mut settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let dir = selected_dir.lock().unwrap_or_else(PoisonError::into_inner);
     if !dir.as_os_str().is_empty() {
         settings.download_directory.clone_from(&dir);
     }
     drop(dir);
     let new_quality = index_to_quality(quality_row.selected());
     settings.default_quality = new_quality;
-    info!(
-        download_directory = %settings.download_directory.display(),
-        default_quality = %new_quality,
-        "Preferences saved",
+    println!(
+        "Preferences saved download_directory={} default_quality={new_quality}",
+        settings.download_directory.display()
     );
     if let Err(err) = save_settings(&settings) {
-        warn!(error = %err, "Failed to save preferences");
+        eprintln!("WARN: Failed to save preferences error={err}");
     }
     drop(settings);
 }
@@ -246,10 +284,13 @@ fn perform_logout(
     on_logout: &dyn Fn(),
 ) {
     if let Err(err) = delete() {
-        warn!(error = %err, "Failed to delete keyring credentials");
+        eprintln!("WARN: Failed to delete keyring credentials error={err}");
     }
     {
-        let mut auth_state = state.auth_state.lock();
+        let mut auth_state = state
+            .auth_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         *auth_state = Unauthenticated;
     }
     if let Some(dialog) = dialog_weak.upgrade() {

@@ -2,7 +2,12 @@
 //!
 //! Builds queue rows and binds task data to their widgets.
 
-use std::{collections::HashMap, hash::BuildHasher, hint::black_box, sync::Arc, time::SystemTime};
+use std::{
+    collections::HashMap,
+    hash::BuildHasher,
+    hint::black_box,
+    sync::{Arc, Mutex},
+};
 
 use {
     async_channel::Sender,
@@ -22,12 +27,12 @@ use {
         },
         prelude::{AccessibleExtManual, BoxExt, ButtonExt, Cast, ListItemExt, WidgetExt},
     },
-    parking_lot::Mutex,
 };
 
 use crate::{
     browse::detail_stage::exhibit::spawn_cover_load,
     download::{
+        manager::execution::finish_task,
         monitor::{
             RowContext, clone_row_context,
             row_commands::{refresh_model_item, send_cancel_command},
@@ -275,11 +280,7 @@ fn mark_task_cancelled<S>(tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>, id:
 where
     S: BuildHasher,
 {
-    let mut map = tasks.lock();
-    if let Some(t) = map.get_mut(&id) {
-        t.status = Cancelled;
-        t.completed_at = Some(SystemTime::now());
-    }
+    finish_task(tasks, id, Cancelled, false);
 }
 
 /// Updates the status label text based on the download task state.

@@ -4,7 +4,7 @@ use std::{
     fs::{read_dir, remove_file},
     hint::black_box,
     path::Path,
-    sync::Arc,
+    sync::{Arc, PoisonError},
 };
 
 use {
@@ -20,7 +20,6 @@ use {
             GtkWindowExt, WidgetExt,
         },
     },
-    tracing::{error, info},
 };
 
 use crate::{
@@ -68,7 +67,7 @@ struct HeaderButtonCtx<'a> {
 /// Saves settings and logs any error.
 fn log_save_settings_error(settings: &AppSettings) {
     if let Err(err) = save_settings(settings) {
-        error!(error = %err, "Failed to save settings");
+        eprintln!("ERROR: Failed to save settings error={err}");
     }
 }
 
@@ -77,7 +76,8 @@ fn cleanup_orphaned_part_files(download_dir: &Path) {
     let dir = match read_dir(download_dir) {
         Ok(d) => d,
         Err(e) => {
-            error!(error = %e, path = %download_dir.display(), "Failed to read download dir for part cleanup");
+            let path = download_dir.display();
+            eprintln!("ERROR: Read download dir failed error={e} path={path}");
             return;
         }
     };
@@ -86,10 +86,14 @@ fn cleanup_orphaned_part_files(download_dir: &Path) {
         if path.extension().is_none_or(|ext| ext != "part") {
             continue;
         }
+        let display = path.display();
         if let Err(e) = remove_file(&path) {
-            error!(error = %e, path = %path.display(), "Failed to remove orphaned part file");
+            eprintln!("ERROR: Failed to remove orphaned part file error={e} path={display}");
         } else {
-            info!(path = %path.display(), "Removed orphaned part file from previous session");
+            println!(
+                "Removed orphaned part file from previous session path={}",
+                path.display()
+            );
         }
     }
 }
@@ -97,10 +101,15 @@ fn cleanup_orphaned_part_files(download_dir: &Path) {
 /// Handles shutdown: cancels active downloads, closes window to trigger settings save.
 fn handle_force_shutdown(state: &AppState, cmd_sender: &Sender<DownloadCommand>) {
     if let Err(err) = cmd_sender.send_blocking(Shutdown) {
-        error!(error = %err, "Failed to send shutdown command during force shutdown");
+        eprintln!("ERROR: Failed to send shutdown command during force shutdown error={err}");
     }
 
-    let dir = state.settings.lock().download_directory.clone();
+    let dir = state
+        .settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .download_directory
+        .clone();
     if dir.exists() {
         cleanup_orphaned_part_files(&dir);
     }
@@ -109,7 +118,10 @@ fn handle_force_shutdown(state: &AppState, cmd_sender: &Sender<DownloadCommand>)
 /// Restores saved window dimensions from settings.
 fn restore_window_size(window: &ApplicationWindow, state: &AppState) {
     let (width, height) = {
-        let settings = state.settings.lock();
+        let settings = state
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         (settings.window_width, settings.window_height)
     };
     window.set_default_size(width, height);
@@ -119,15 +131,49 @@ fn restore_window_size(window: &ApplicationWindow, state: &AppState) {
 fn wire_close_handler(state: &AppState, window: &ApplicationWindow) {
     let state_close = state.clone();
     let close_request = window.connect_close_request(move |win| {
-        let mut settings = state_close.settings.lock();
+        let mut settings = state_close
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         settings.window_width = win.width();
         settings.window_height = win.height();
         drop(settings);
-        let settings = state_close.settings.lock();
+        let settings = state_close
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         log_save_settings_error(&settings);
         Proceed
     });
     for _ in [black_box(close_request)] {}
+}
+
+/// Marks authentication as in progress while the stored credentials are checked.
+///
+/// # Arguments
+///
+/// * `state` - Shared application state
+fn mark_auth_authenticating(state: &AppState) {
+    let mut auth_state = state
+        .auth_state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    *auth_state = Authenticating;
+}
+
+/// Removes orphaned `.part` files from the configured download directory.
+///
+/// # Arguments
+///
+/// * `state` - Shared application state holding the download directory setting
+fn cleanup_orphaned_parts_for_state(state: &AppState) {
+    let download_directory = state
+        .settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .download_directory
+        .clone();
+    cleanup_orphaned_part_files(&download_directory);
 }
 
 /// Builds and returns the main application window.
@@ -208,10 +254,7 @@ pub fn build_window(app: &Application, state: &AppState) -> ApplicationWindow {
         login_header: &login_header,
         login_root: &login_widgets.root,
     });
-    {
-        let mut auth_state = state.auth_state.lock();
-        *auth_state = Authenticating;
-    }
+    mark_auth_authenticating(state);
 
     setup_auth_receiver(
         state,
@@ -229,7 +272,7 @@ pub fn build_window(app: &Application, state: &AppState) -> ApplicationWindow {
         download_manager.cmd_sender(),
     );
 
-    cleanup_orphaned_part_files(&state.settings.lock().download_directory);
+    cleanup_orphaned_parts_for_state(state);
 
     {
         let state_sd = state.clone();
@@ -288,7 +331,10 @@ fn wire_header_buttons(ctx: &HeaderButtonCtx<'_>) {
         let search_clicked = search_button.connect_clicked(move |_| {
             nav.push(&sp);
             let focused = search_entry.grab_focus();
-            info!(focused = black_box(focused), "Search entry focus requested");
+            println!(
+                "Search entry focus requested focused={}",
+                black_box(focused)
+            );
         });
         for _ in [black_box(search_clicked)] {}
 

@@ -24,20 +24,16 @@ use {
         prelude::{ApplicationExt, ApplicationExtManual, GtkWindowExt},
     },
     qobuz_api::api::service_state::QobuzApiService,
-    tracing::{Level, error},
-    tracing_subscriber::fmt,
 };
 
 use crate::{app::AppState, window::assembly::build_window};
 
 fn main() -> ExitCode {
-    fmt().with_max_level(Level::INFO).init();
-
     let app = Application::new(Some("com.qobuz.downloader"), ApplicationFlags::default());
 
     let activate_handler = app.connect_activate(|app| {
         let api_service = QobuzApiService::new().unwrap_or_else(|e| {
-            error!(error = %e, "Failed to initialize API service");
+            eprintln!("ERROR: Failed to initialize API service error={e}");
             exit(1);
         });
         let state = AppState::new(api_service);

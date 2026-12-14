@@ -5,7 +5,11 @@
 //! [`ledger`](crate::download::monitor::ledger) so those siblings never import
 //! each other.
 
-use std::{collections::HashMap, hash::BuildHasher, sync::Arc};
+use std::{
+    collections::HashMap,
+    hash::BuildHasher,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use {
     async_channel::Sender,
@@ -14,8 +18,6 @@ use {
         glib::BoxedAnyObject,
         prelude::{Cast, ListModelExt},
     },
-    parking_lot::Mutex,
-    tracing::error,
 };
 
 use crate::download::progress::{DownloadCommand, DownloadRowData, DownloadTask};
@@ -28,7 +30,7 @@ use crate::download::progress::{DownloadCommand, DownloadRowData, DownloadTask};
 /// * `cmd` - Command to dispatch
 pub fn send_cancel_command(cmd_sender: &Arc<Sender<DownloadCommand>>, cmd: DownloadCommand) {
     if let Err(e) = cmd_sender.try_send(cmd) {
-        error!(error = %e, "Failed to send cancel command");
+        eprintln!("ERROR: Failed to send cancel command error={e}");
     }
 }
 
@@ -61,7 +63,7 @@ pub fn refresh_model_item<S>(
         if model_id != id {
             continue;
         }
-        let map = tasks.lock();
+        let map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
         let task_clone = map.get(&id).cloned();
         drop(map);
         let Some(task) = task_clone else { break };

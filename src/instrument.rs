@@ -1,8 +1,8 @@
 //! UI responsiveness instrumentation (test utilities).
 //!
 //! Provides helpers for measuring callback durations to validate that
-//! no callback exceeds 50 ms blocking (SC-005 requirement).  Uses tracing spans
-//! with structured fields so measurements can be exported via `tracing-subscriber`.
+//! no callback exceeds 50 ms blocking (SC-005 requirement).  Slow callbacks
+//! are reported on stderr with their duration.
 
 #[cfg(test)]
 mod tests {
@@ -11,10 +11,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use {
-        tokio::{test as tokio_test, time::sleep},
-        tracing::{Span, info_span, warn},
-    };
+    use tokio::{test as tokio_test, time::sleep};
 
     struct DurationGuard {
         name: &'static str,
@@ -39,11 +36,7 @@ mod tests {
 
     fn warn_slow_sync(name: &str, elapsed_ms: u64) {
         if elapsed_ms > 50 {
-            warn!(
-                name,
-                duration_ms = elapsed_ms,
-                "Synchronous callback exceeded 50 ms threshold",
-            );
+            eprintln!("WARN: Sync callback exceeded 50ms name={name} duration_ms={elapsed_ms}");
         }
     }
 
@@ -58,11 +51,7 @@ mod tests {
 
     fn warn_slow_async(name: &str, elapsed_ms: u64) {
         if elapsed_ms > 50 {
-            warn!(
-                name,
-                duration_ms = elapsed_ms,
-                "Main-loop callback exceeded 50 ms threshold",
-            );
+            eprintln!("WARN: Main-loop callback over 50ms name={name} duration_ms={elapsed_ms}");
         }
     }
 
@@ -71,10 +60,7 @@ mod tests {
         F: Future<Output = T>,
     {
         let start = Instant::now();
-        let span: Span = info_span!("callback", name);
-        let guard = span.enter();
         let result = future.await;
-        drop(guard);
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         warn_slow_async(name, elapsed_ms);
         result
