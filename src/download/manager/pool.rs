@@ -1,139 +1,161 @@
-//! Fixed-size download worker pool with shutdown coordination.
+//! Single-owner download manager thread.
+//!
+//! Owns the task map, the pending queue, and the per-download cancel
+//! senders. Executor threads report completion back over the command
+//! channel, which frees a concurrency slot for the next pending task.
 
 use std::{
-    collections::HashMap,
-    hash::BuildHasher,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering::SeqCst},
-    },
-    thread::{Scope, scope},
+    collections::{HashMap, VecDeque},
+    sync::mpsc::{Sender, channel},
+    thread::spawn,
+    time::SystemTime,
 };
 
-use {
-    async_channel::{Receiver, Sender},
-    qobuz_api::api::service_state::QobuzApiService,
-};
+use async_channel::{Receiver, Sender as AsyncSender};
 
-use crate::download::{
-    manager::{
-        WorkerCtx,
-        execution::{handle_cancel, handle_enqueued_download},
-    },
-    progress::{
-        DownloadCommand::{self, Cancel, Enqueue, Shutdown},
-        DownloadEvent, DownloadTask,
+use crate::{
+    api_service::ApiServiceHandle,
+    download::{
+        manager::execution::spawn_download,
+        progress::{
+            DownloadCommand::{self, Cancel, Enqueue, Finished, Shutdown},
+            DownloadEvent::{self, Cancelled, Started},
+            DownloadStatus::{Active, Cancelled as StatusCancelled},
+            DownloadTask,
+        },
     },
 };
 
-/// Number of persistent download worker threads.
-const WORKER_COUNT: usize = 3;
+/// Maximum number of downloads running at once.
+const MAX_ACTIVE: usize = 3;
 
-/// Spawns persistent worker threads that pull commands from the shared channel.
-///
-/// Each worker processes one download at a time — the fixed worker count replaces an explicit
-/// semaphore, bounding concurrency and memory (no per-download OS thread spawn).
-pub fn run_download_worker<S, R>(
-    cmd_sender: &Sender<DownloadCommand>,
-    cmd_receiver: &Receiver<DownloadCommand>,
-    evt_sender: &Sender<DownloadEvent>,
-    api_service: &Arc<Mutex<QobuzApiService>>,
-    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    cancel_signals: &Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
-) where
-    S: BuildHasher + Send + Sync + 'static,
-    R: BuildHasher + Send + Sync + 'static,
-{
-    let shutdown = Arc::new(AtomicBool::new(false));
-
-    scope(|s| {
-        let ctx = WorkerCtx {
-            cmd_sender,
-            cmd_receiver,
-            evt_sender,
-            api_service,
-            tasks,
-            cancel_signals,
-            shutdown: &shutdown,
-        };
-        for _ in 0..WORKER_COUNT {
-            spawn_single_worker(s, &ctx);
-        }
-    });
-}
-
-/// Spawns a single worker thread on the given scope.
-fn spawn_single_worker<'scope, S, R>(s: &'scope Scope<'scope, '_>, ctx: &WorkerCtx<'_, S, R>)
-where
-    S: BuildHasher + Send + Sync + 'static,
-    R: BuildHasher + Send + Sync + 'static,
-{
-    let cmd_sender = ctx.cmd_sender.clone();
-    let cmd_receiver = ctx.cmd_receiver.clone();
-    let evt_sender = ctx.evt_sender.clone();
-    let api_service = Arc::clone(ctx.api_service);
-    let tasks = Arc::clone(ctx.tasks);
-    let cancel_signals = Arc::clone(ctx.cancel_signals);
-    let shutdown = Arc::clone(ctx.shutdown);
-
-    drop(s.spawn(move || {
-        worker_loop(&WorkerCtx {
-            cmd_sender: &cmd_sender,
-            cmd_receiver: &cmd_receiver,
-            evt_sender: &evt_sender,
-            api_service: &api_service,
-            tasks: &tasks,
-            cancel_signals: &cancel_signals,
-            shutdown: &shutdown,
-        });
+/// Spawns the manager thread that owns all download state.
+pub fn run_download_worker(
+    api_service: &ApiServiceHandle,
+    cmd_sender: AsyncSender<DownloadCommand>,
+    cmd_receiver: Receiver<DownloadCommand>,
+    evt_sender: AsyncSender<DownloadEvent>,
+) {
+    let api_service = api_service.clone();
+    drop(spawn(move || {
+        manager_loop(&api_service, &cmd_sender, &cmd_receiver, &evt_sender);
     }));
 }
 
-/// Broadcasts `Shutdown` to wake all other workers.
-fn broadcast_shutdown(cmd_sender: &Sender<DownloadCommand>) {
-    for _ in 1..WORKER_COUNT {
-        if let Err(e) = cmd_sender.send_blocking(Shutdown) {
-            eprintln!("ERROR: Failed to send shutdown command to worker error={e}");
-        }
-    }
-}
+/// Runs the manager loop until `Shutdown` or all senders are dropped.
+fn manager_loop(
+    api_service: &ApiServiceHandle,
+    cmd_sender: &AsyncSender<DownloadCommand>,
+    cmd_receiver: &Receiver<DownloadCommand>,
+    evt_sender: &AsyncSender<DownloadEvent>,
+) {
+    let mut tasks: HashMap<u64, DownloadTask> = HashMap::new();
+    let mut pending: VecDeque<DownloadTask> = VecDeque::new();
+    let mut active: HashMap<u64, Sender<()>> = HashMap::new();
 
-/// Broadcasts `Shutdown` to wake all other workers.
-///
-/// Only the first worker to observe shutdown broadcasts, so the remaining
-/// workers wake without an extra nesting level in the worker loop.
-fn handle_first_shutdown(shutdown: &AtomicBool, cmd_sender: &Sender<DownloadCommand>) {
-    if !shutdown.swap(true, SeqCst) {
-        broadcast_shutdown(cmd_sender);
-    }
-}
-
-/// Single persistent worker: pulls commands from the channel and processes them inline.
-///
-/// The worker count itself gates concurrency — no external semaphore needed.
-fn worker_loop<S, R>(ctx: &WorkerCtx<'_, S, R>)
-where
-    S: BuildHasher + Send + Sync + 'static,
-    R: BuildHasher + Send + Sync + 'static,
-{
-    while let Ok(cmd) = ctx.cmd_receiver.recv_blocking() {
+    while let Ok(cmd) = cmd_receiver.recv_blocking() {
         match cmd {
             Enqueue { task } => {
-                handle_enqueued_download(
-                    ctx.evt_sender,
-                    ctx.api_service,
-                    ctx.tasks,
-                    ctx.cancel_signals,
-                    &task,
+                let id = task.id;
+                drop(tasks.insert(id, task.clone()));
+                pending.push_back(task);
+                promote(
+                    api_service,
+                    evt_sender,
+                    cmd_sender,
+                    &mut tasks,
+                    &mut pending,
+                    &mut active,
                 );
             }
             Cancel { id } => {
-                handle_cancel(ctx.evt_sender, ctx.tasks, ctx.cancel_signals, id);
+                handle_cancel(id, evt_sender, &mut tasks, &mut pending, &active);
+            }
+            Finished { id } => {
+                drop(active.remove(&id));
+                promote(
+                    api_service,
+                    evt_sender,
+                    cmd_sender,
+                    &mut tasks,
+                    &mut pending,
+                    &mut active,
+                );
             }
             Shutdown => {
-                handle_first_shutdown(ctx.shutdown, ctx.cmd_sender);
+                println!("Download manager shutting down active={}", active.len());
                 return;
             }
         }
+    }
+}
+
+/// Starts pending downloads while concurrency slots are free.
+fn promote(
+    api_service: &ApiServiceHandle,
+    evt_sender: &AsyncSender<DownloadEvent>,
+    cmd_sender: &AsyncSender<DownloadCommand>,
+    tasks: &mut HashMap<u64, DownloadTask>,
+    pending: &mut VecDeque<DownloadTask>,
+    active: &mut HashMap<u64, Sender<()>>,
+) {
+    while active.len() < MAX_ACTIVE {
+        let Some(task) = pending.pop_front() else {
+            break;
+        };
+        if task.status == StatusCancelled {
+            continue;
+        }
+        let id = task.id;
+        if let Some(stored) = tasks.get_mut(&id) {
+            stored.status = Active;
+        }
+        send_event(
+            evt_sender,
+            Started {
+                id,
+                task: task.clone(),
+            },
+        );
+        let (cancel_sender, cancel_receiver) = channel::<()>();
+        drop(active.insert(id, cancel_sender));
+        spawn_download(
+            api_service.clone(),
+            task,
+            evt_sender.clone(),
+            cmd_sender.clone(),
+            cancel_receiver,
+        );
+    }
+}
+
+/// Signals cancellation to the executor and marks the task cancelled.
+fn handle_cancel(
+    id: u64,
+    evt_sender: &AsyncSender<DownloadEvent>,
+    tasks: &mut HashMap<u64, DownloadTask>,
+    pending: &mut VecDeque<DownloadTask>,
+    active: &HashMap<u64, Sender<()>>,
+) {
+    println!("Download cancelled id={id}");
+
+    if let Some(sender) = active.get(&id)
+        && sender.send(()).is_err()
+    {
+        println!("WARN: cancel signal for download {id} had no receiver");
+    }
+    pending.retain(|task| task.id != id);
+
+    if let Some(task) = tasks.get_mut(&id) {
+        task.status = StatusCancelled;
+        task.completed_at = Some(SystemTime::now());
+        send_event(evt_sender, Cancelled { id });
+    }
+}
+
+/// Sends a download event, logging any error if the receiver was dropped.
+fn send_event(evt_sender: &AsyncSender<DownloadEvent>, event: DownloadEvent) {
+    if let Err(err) = evt_sender.send_blocking(event) {
+        eprintln!("ERROR: Failed to send download event error={err}");
     }
 }

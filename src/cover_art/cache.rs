@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Mutex, OnceLock, PoisonError},
 };
 
 use {
@@ -12,11 +12,15 @@ use {
 
 use crate::cover_art::{bytes_to_texture, fetch_image_bytes};
 
+/// Process-wide texture cache shared by every `CoverArtCache`; the
+/// application has a single window, so one cache backs all views.
+static TEXTURES: OnceLock<Mutex<HashMap<String, Option<Texture>>>> = OnceLock::new();
+
 /// In-memory cache of cover art textures keyed by URL.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct CoverArtCache {
     /// Cached textures mapped by URL.
-    textures: Arc<Mutex<HashMap<String, Option<Texture>>>>,
+    textures: &'static Mutex<HashMap<String, Option<Texture>>>,
 }
 
 impl CoverArtCache {
@@ -24,7 +28,7 @@ impl CoverArtCache {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            textures: Arc::new(Mutex::new(HashMap::new())),
+            textures: TEXTURES.get_or_init(|| Mutex::new(HashMap::new())),
         }
     }
 
@@ -49,9 +53,9 @@ impl CoverArtCache {
         drop(textures.insert(url.clone(), None));
         drop(textures);
 
-        let textures = Arc::clone(&self.textures);
+        let textures = self.textures;
         drop(spawn_blocking(move || {
-            load_and_cache_texture(url, &sender, &textures);
+            load_and_cache_texture(url, &sender, textures);
         }));
     }
 }
@@ -66,7 +70,7 @@ impl Default for CoverArtCache {
 fn load_and_cache_texture(
     url: String,
     sender: &Sender<(String, Option<Texture>)>,
-    textures: &Arc<Mutex<HashMap<String, Option<Texture>>>>,
+    textures: &'static Mutex<HashMap<String, Option<Texture>>>,
 ) {
     let texture = fetch_texture(&url);
     drop(

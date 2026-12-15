@@ -1,11 +1,6 @@
 //! Search cover art fetching and texture application.
 
-use std::{
-    collections::HashMap,
-    hint::black_box,
-    sync::{Arc, Mutex, PoisonError},
-    thread::spawn,
-};
+use std::{collections::HashMap, hint::black_box, thread::spawn};
 
 use {
     async_channel::{Receiver, SendError, Sender, unbounded},
@@ -15,10 +10,10 @@ use {
         gtk::{Box, Image, Picture, accessible::Property::Label},
         prelude::{AccessibleExtManual, BoxExt, WidgetExt},
     },
-    qobuz_api::api::service_state::QobuzApiService,
 };
 
 use crate::{
+    api_service::ApiServiceHandle,
     browse::detail_stage::exhibit::resolve_thumbnail_url,
     cover_art::cache::CoverArtCache,
     search::view::{
@@ -79,11 +74,7 @@ pub fn attach_cover_art(item: &SearchResultItem, picture: &Picture, ctx: &Search
 }
 
 /// Fetches the cover URL for an artist or playlist id.
-fn fetch_cover_url(
-    api_service: &Arc<Mutex<QobuzApiService>>,
-    id: &str,
-    is_artist: bool,
-) -> Option<String> {
+fn fetch_cover_url(api_service: &ApiServiceHandle, id: &str, is_artist: bool) -> Option<String> {
     if is_artist {
         fetch_artist_cover_url(api_service, id)
     } else {
@@ -94,7 +85,7 @@ fn fetch_cover_url(
 /// Fetches a cover URL and sends it (with its index) via the channel.
 fn send_fetched_url(
     tx: &Sender<(usize, Option<String>)>,
-    api_service: &Arc<Mutex<QobuzApiService>>,
+    api_service: &ApiServiceHandle,
     idx: usize,
     id: &str,
     is_artist: bool,
@@ -121,8 +112,8 @@ pub fn fetch_missing_images(pending: Vec<AsyncCoverFetch>, ctx: &SearchCtx) {
         return;
     }
 
-    let api_service = Arc::clone(&ctx.api_service);
-    let cover_art_cache = ctx.cover_art_cache.clone();
+    let api_service = ctx.api_service.clone();
+    let cover_art_cache = ctx.cover_art_cache;
     let texture_sender = ctx.texture_sender.clone();
     let texture_register = ctx.texture_register.clone();
 
@@ -145,7 +136,7 @@ pub fn fetch_missing_images(pending: Vec<AsyncCoverFetch>, ctx: &SearchCtx) {
                 idx,
                 url,
                 &pending,
-                &cover_art_cache,
+                cover_art_cache,
                 &texture_sender,
                 &texture_register,
             );
@@ -158,7 +149,7 @@ fn apply_cover_fetch(
     idx: usize,
     url: Option<String>,
     pending: &[AsyncCoverFetch],
-    cover_art_cache: &CoverArtCache,
+    cover_art_cache: CoverArtCache,
     texture_sender: &Sender<(String, Option<Texture>)>,
     texture_register: &Sender<TextureEvent>,
 ) {
@@ -178,7 +169,7 @@ fn apply_cover_fetch(
 fn apply_fetched_cover(
     fetch: &AsyncCoverFetch,
     url: Option<String>,
-    cover_art_cache: &CoverArtCache,
+    cover_art_cache: CoverArtCache,
     texture_sender: &Sender<(String, Option<Texture>)>,
     texture_register: &Sender<TextureEvent>,
 ) {
@@ -225,7 +216,7 @@ fn set_fallback_icon(picture: &Picture, is_artist: bool) {
 fn update_picture_with_cover(
     picture: Picture,
     url: String,
-    cover_art_cache: &CoverArtCache,
+    cover_art_cache: CoverArtCache,
     texture_sender: &Sender<(String, Option<Texture>)>,
     texture_register: &Sender<TextureEvent>,
 ) {
@@ -238,7 +229,7 @@ fn update_picture_with_cover(
 }
 
 /// Fetches artist cover URL from API.
-fn fetch_artist_cover_url(api_service: &Arc<Mutex<QobuzApiService>>, id: &str) -> Option<String> {
+fn fetch_artist_cover_url(api_service: &ApiServiceHandle, id: &str) -> Option<String> {
     let artist_id = match id.parse::<i32>() {
         Ok(id) => id,
         Err(e) => {
@@ -246,34 +237,33 @@ fn fetch_artist_cover_url(api_service: &Arc<Mutex<QobuzApiService>>, id: &str) -
             return None;
         }
     };
-    let api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
-    let artist = match api.get_artist(artist_id, None) {
-        Ok(a) => a,
+    let result = api_service.run(move |api| match api.get_artist(artist_id, None) {
+        Ok(a) => Ok(resolve_thumbnail_url(a.image.as_ref())),
         Err(e) => {
             eprintln!("WARN: Failed to fetch artist for cover URL error={e} artist_id={artist_id}");
-            return None;
+            Err(e)
         }
-    };
-    let url = resolve_thumbnail_url(artist.image.as_ref());
-    let result = url;
-    drop(api);
-    result
+    });
+    match result {
+        Ok(Ok(url)) => url,
+        _ => None,
+    }
 }
 
 /// Fetches playlist cover URL from API.
-fn fetch_playlist_cover_url(api_service: &Arc<Mutex<QobuzApiService>>, id: &str) -> Option<String> {
-    let api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
-    let playlist = match api.get_playlist(id, None) {
-        Ok(p) => p,
+fn fetch_playlist_cover_url(api_service: &ApiServiceHandle, id: &str) -> Option<String> {
+    let id_owned = id.to_string();
+    let result = api_service.run(move |api| match api.get_playlist(&id_owned, None) {
+        Ok(p) => Ok(p.best_image_url(false)),
         Err(e) => {
-            eprintln!("WARN: Failed to fetch playlist for cover URL error={e} playlist_id={id}");
-            return None;
+            eprintln!("WARN: Failed to fetch playlist cover URL error={e} playlist_id={id_owned}");
+            Err(e)
         }
-    };
-    let url: Option<String> = playlist.best_image_url(false);
-    let result = url;
-    drop(api);
-    result
+    });
+    match result {
+        Ok(Ok(url)) => url,
+        _ => None,
+    }
 }
 
 /// Applies a newly loaded texture to every picture registered for its URL.

@@ -2,16 +2,7 @@
 //!
 //! Builds the `PreferencesGroup` queue UI and drives it from download events.
 
-use std::{
-    collections::HashMap,
-    hash::BuildHasher,
-    hint::black_box,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering::Relaxed},
-    },
-    time::SystemTime,
-};
+use std::{collections::HashMap, hint::black_box, time::SystemTime};
 
 use {
     async_channel::{Receiver, Sender},
@@ -37,16 +28,17 @@ use crate::download::{
     monitor::{
         QueueSection,
         binding::setup_download_queue_factory,
-        row_commands::{refresh_model_item, send_cancel_command},
+        row_commands::{refresh_model_item, row_data_at, send_cancel_command},
     },
     progress::{
         DownloadCommand::{self, Cancel},
-        DownloadEvent::{self, Completed, Failed, Progress, Started},
+        DownloadEvent::{self, Cancelled, Completed, Failed, Progress, Started},
         DownloadRowData,
         DownloadStatus::{
-            Active, Cancelled, Completed as StatusCompleted, Failed as ItemFailed, Queued,
+            Active, Cancelled as StatusCancelled, Completed as StatusCompleted,
+            Failed as ItemFailed, Queued,
         },
-        DownloadTask, cancel_all_tasks,
+        DownloadTask,
     },
 };
 
@@ -66,18 +58,11 @@ struct QueueHeader {
 ///
 /// * `evt_receiver` - Receives download progress events
 /// * `cmd_sender` - Sends download commands
-/// * `tasks` - Shared tasks map
-/// * `cancel_signals` - Shared cancel flags per task
-pub fn build_queue_section<S, R>(
+#[must_use]
+pub fn build_queue_section(
     evt_receiver: Receiver<DownloadEvent>,
     cmd_sender: Sender<DownloadCommand>,
-    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    cancel_signals: &Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
-) -> QueueSection
-where
-    S: BuildHasher + 'static,
-    R: BuildHasher + 'static,
-{
+) -> QueueSection {
     let queue_header = build_queue_header();
     let download_queue_group = queue_header.group;
     let cancel_all_button = queue_header.cancel_button;
@@ -100,16 +85,10 @@ where
     for _ in [black_box(empty_stack_page)] {}
 
     let model = ListStore::new::<BoxedAnyObject>();
-    let tasks_for_factory = Arc::clone(tasks);
-    let cmd_sender_rc = Arc::new(cmd_sender);
     let no_selection = NoSelection::new(Some(model.clone()));
     let queue_list = ListView::builder()
         .model(&no_selection)
-        .factory(&setup_download_queue_factory(
-            &cmd_sender_rc,
-            &tasks_for_factory,
-            &model,
-        ))
+        .factory(&setup_download_queue_factory(&cmd_sender, &model))
         .css_classes(["view", "queue-list"])
         .tooltip_text("Download queue list")
         .build();
@@ -140,19 +119,10 @@ where
     {
         let model = model;
         let stack = stack;
-        let tasks_owned = Arc::clone(tasks);
-        let cancel_signals = Arc::clone(cancel_signals);
 
-        setup_cancel_all(
-            &cancel_all_button,
-            Arc::clone(&tasks_owned),
-            cmd_sender_rc,
-            cancel_signals,
-            model.clone(),
-            stack.clone(),
-        );
+        setup_cancel_all(&cancel_all_button, cmd_sender, model.clone(), stack.clone());
 
-        spawn_download_event_loop(evt_receiver, model, stack, tasks_owned);
+        spawn_download_event_loop(evt_receiver, model, stack);
     }
 
     download_queue_group.update_property(&[PropertyLabel("Download queue section")]);
@@ -162,93 +132,69 @@ where
 }
 
 /// Processes download events on the main loop and updates the queue model.
-fn spawn_download_event_loop<S>(
+fn spawn_download_event_loop(
     evt_receiver: Receiver<DownloadEvent>,
     model: ListStore,
     stack: Stack,
-    tasks: Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-) where
-    S: BuildHasher + 'static,
-{
+) {
     drop(MainContext::default().spawn_local(async move {
+        let mut tasks: HashMap<u64, DownloadTask> = HashMap::new();
         while let Ok(event) = evt_receiver.recv().await {
-            handle_event(&event, &model, &stack, &tasks);
+            handle_event(&event, &model, &stack, &mut tasks);
         }
     }));
 }
 
-/// Sets cancel flags for all given task IDs.
-fn set_cancel_signals<S>(ids: &[u64], cancel_signals: &Mutex<HashMap<u64, Arc<AtomicBool>, S>>)
-where
-    S: BuildHasher,
-{
-    let mut signals = cancel_signals
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    for &id in ids {
-        signals
-            .entry(id)
-            .or_insert_with(|| Arc::new(AtomicBool::new(false)))
-            .store(true, Relaxed);
+/// Collects IDs of queued or active tasks currently shown in the model.
+fn active_task_ids(model: &ListStore) -> Vec<u64> {
+    let mut ids = Vec::new();
+    let n = model.n_items();
+    for i in 0..n {
+        let Some(data) = row_data_at(model, i) else {
+            continue;
+        };
+        if matches!(data.task.status, Queued | Active) {
+            ids.push(data.task.id);
+        }
     }
+    ids
 }
 
 /// Sets up the "Cancel All" button signal handler.
-fn setup_cancel_all<S, R>(
+fn setup_cancel_all(
     button: &Button,
-    tasks: Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    cmd_sender: Arc<Sender<DownloadCommand>>,
-    cancel_signals: Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
+    cmd_sender: Sender<DownloadCommand>,
     model: ListStore,
     stack: Stack,
-) where
-    S: BuildHasher + 'static,
-    R: BuildHasher + 'static,
-{
+) {
     let cancel_all_handler = button.connect_clicked(move |_| {
-        let ids: Vec<u64> = {
-            let map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-            map.iter()
-                .filter(|(_, t)| matches!(t.status, Queued | Active))
-                .map(|(id, _)| *id)
-                .collect()
-        };
-
-        set_cancel_signals(&ids, &cancel_signals);
+        let ids = active_task_ids(&model);
 
         for &id in &ids {
             send_cancel_command(&cmd_sender, Cancel { id });
         }
 
-        cancel_all_tasks(&tasks);
         model.remove_all();
         stack.set_visible_child_name("empty");
     });
     for _ in [black_box(cancel_all_handler)] {}
 }
 
-/// Sends a cancel command via the sender, logging failures.
-/// Handles a download event and updates the model.
-fn handle_event<S>(
+/// Handles a download event, updating the mirror map and the model.
+fn handle_event(
     event: &DownloadEvent,
     model: &ListStore,
     stack: &Stack,
-    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-) where
-    S: BuildHasher,
-{
+    tasks: &mut HashMap<u64, DownloadTask>,
+) {
     match event {
-        Started { id } => {
-            let map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(task) = map.get(id) {
-                let row = DownloadRowData {
-                    task: task.clone(),
-                    texture: None,
-                };
-                let boxed = BoxedAnyObject::new(row);
-                model.append(&boxed);
-            }
-            drop(map);
+        Started { id, task } => {
+            drop(tasks.insert(*id, task.clone()));
+            let row = DownloadRowData {
+                task: task.clone(),
+                texture: None,
+            };
+            model.append(&BoxedAnyObject::new(row));
             if model.n_items() > 0 {
                 stack.set_visible_child_name("content");
             }
@@ -258,39 +204,43 @@ fn handle_event<S>(
             items_completed,
             total_items,
         } => {
-            let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(task) = map.get_mut(id) {
+            if let Some(task) = tasks.get_mut(id) {
                 task.progress.items_completed = *items_completed;
                 task.progress.total_items = *total_items;
             }
-            drop(map);
-            refresh_model_item(model, *id, tasks);
+            refresh_from_mirror(model, tasks, *id);
         }
         Completed { id, .. } => {
-            let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(task) = map.get_mut(id) {
+            if let Some(task) = tasks.get_mut(id) {
                 task.status = StatusCompleted;
                 task.completed_at = Some(SystemTime::now());
             }
-            drop(map);
-            refresh_model_item(model, *id, tasks);
+            refresh_from_mirror(model, tasks, *id);
         }
-        Failed { id, error } => {
-            if error.contains("cancelled") {
-                eprintln!("WARN: Download cancelled by user task_id={id} error={error}");
-            } else {
-                eprintln!("ERROR: Download failed task_id={id} error={error}");
-            }
-            let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(task) = map.get_mut(id).filter(|t| t.status != Cancelled) {
-                task.status = ItemFailed;
-            }
-            if let Some(task) = map.get_mut(id) {
+        Cancelled { id } => {
+            if let Some(task) = tasks.get_mut(id) {
+                task.status = StatusCancelled;
                 task.completed_at = Some(SystemTime::now());
             }
-            drop(map);
-            refresh_model_item(model, *id, tasks);
+            refresh_from_mirror(model, tasks, *id);
         }
+        Failed { id, error } => {
+            eprintln!("ERROR: Download failed task_id={id} error={error}");
+            if let Some(task) = tasks.get_mut(id).filter(|t| t.status != StatusCancelled) {
+                task.status = ItemFailed;
+            }
+            if let Some(task) = tasks.get_mut(id) {
+                task.completed_at = Some(SystemTime::now());
+            }
+            refresh_from_mirror(model, tasks, *id);
+        }
+    }
+}
+
+/// Refreshes one model row from the mirror map when the task is known.
+fn refresh_from_mirror(model: &ListStore, tasks: &HashMap<u64, DownloadTask>, id: u64) {
+    if let Some(task) = tasks.get(&id) {
+        refresh_model_item(model, id, task);
     }
 }
 

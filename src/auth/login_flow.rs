@@ -1,7 +1,5 @@
 //! Login submission handlers for email and token authentication.
 
-use std::sync::{Arc, Mutex};
-
 use {
     async_channel::Sender,
     libadwaita::{
@@ -10,13 +8,15 @@ use {
         gtk::{Button, Label},
         prelude::{EditableExt, WidgetExt},
     },
-    qobuz_api::api::service_state::QobuzApiService,
 };
 
-use crate::auth::session::{
-    AuthEvent,
-    AuthEvent::{Authenticated, AuthenticationFailed},
-    perform_login, perform_token_login,
+use crate::{
+    api_service::ApiServiceHandle,
+    auth::session::{
+        AuthEvent,
+        AuthEvent::{Authenticated, AuthenticationFailed},
+        perform_login, perform_token_login,
+    },
 };
 
 /// Handles email/password login submission.
@@ -26,7 +26,7 @@ pub fn handle_email_login(
     error_label: &Label,
     submit_button: &Button,
     sender: &Sender<AuthEvent>,
-    api_service: &Arc<Mutex<QobuzApiService>>,
+    api_service: &ApiServiceHandle,
 ) {
     let email = email_row.text().to_string();
     let password = password_row.text().to_string();
@@ -43,9 +43,9 @@ pub fn handle_email_login(
     password_row.set_sensitive(false);
 
     let sender = sender.clone();
-    let api_service = Arc::clone(api_service);
+    let api_service = api_service.clone();
     drop(spawn_blocking(move || {
-        let result = perform_login(&api_service, &email, &password);
+        let result = perform_login(&api_service, email, password);
         let event = match result {
             Ok(user_id) => Authenticated { user_id },
             Err(err) => {
@@ -68,7 +68,7 @@ pub fn handle_token_login(
     error_label: &Label,
     submit_button: &Button,
     sender: &Sender<AuthEvent>,
-    api_service: &Arc<Mutex<QobuzApiService>>,
+    api_service: &ApiServiceHandle,
 ) {
     let user_id = user_id_row.text().to_string();
     let auth_token = auth_token_row.text().to_string();
@@ -85,9 +85,9 @@ pub fn handle_token_login(
     auth_token_row.set_sensitive(false);
 
     let sender = sender.clone();
-    let api_service = Arc::clone(api_service);
+    let api_service = api_service.clone();
     drop(spawn_blocking(move || {
-        let result = perform_token_login(&api_service, &user_id, &auth_token);
+        let result = perform_token_login(&api_service, user_id, auth_token);
         let event = match result {
             Ok(user_id) => Authenticated { user_id },
             Err(err) => {

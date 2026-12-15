@@ -1,22 +1,14 @@
 //! Download progress tracking and quality types.
 
 use std::{
-    collections::HashMap,
-    hash::BuildHasher,
     path::PathBuf,
-    sync::{
-        Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
     time::SystemTime,
 };
 
 use {libadwaita::gtk::gdk::Texture, num_traits::AsPrimitive};
 
-use crate::{
-    audio_quality::Quality,
-    download::progress::DownloadStatus::{Active, Cancelled, Queued},
-};
+use crate::{audio_quality::Quality, download::progress::DownloadStatus::Queued};
 
 /// Global unique ID counter for download tasks.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -34,6 +26,11 @@ pub enum DownloadCommand {
         /// The task to enqueue.
         task: DownloadTask,
     },
+    /// Internal: an executor thread finished; frees a concurrency slot.
+    Finished {
+        /// The task ID that finished.
+        id: u64,
+    },
     /// Shut down the download worker.
     Shutdown,
 }
@@ -43,6 +40,11 @@ pub enum DownloadCommand {
 pub enum DownloadEvent {
     /// Download completed successfully.
     Completed {
+        /// Task ID.
+        id: u64,
+    },
+    /// Download was cancelled by the user.
+    Cancelled {
         /// Task ID.
         id: u64,
     },
@@ -57,6 +59,8 @@ pub enum DownloadEvent {
     Started {
         /// Task ID.
         id: u64,
+        /// Snapshot of the task that started.
+        task: DownloadTask,
     },
     /// Download progress update (for batch downloads).
     Progress {
@@ -246,26 +250,4 @@ impl DownloadTask {
 /// Returns the next unique download task ID.
 pub fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Relaxed)
-}
-
-/// Marks all queued and active tasks as cancelled.
-///
-/// Does NOT clear the map — workers need to check task status
-/// when processing enqueued commands.
-///
-/// # Arguments
-///
-/// * `tasks` - The task map to update
-pub fn cancel_all_tasks<S>(tasks: &Mutex<HashMap<u64, DownloadTask, S>>)
-where
-    S: BuildHasher,
-{
-    let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-    for task in map
-        .values_mut()
-        .filter(|t| t.status == Active || t.status == Queued)
-    {
-        task.status = Cancelled;
-        task.completed_at = Some(SystemTime::now());
-    }
 }

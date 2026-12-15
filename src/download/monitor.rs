@@ -9,18 +9,12 @@ pub mod ledger;
 pub mod row_commands;
 pub mod traversal;
 
-use std::{
-    collections::{HashMap, hash_map::RandomState},
-    hash::BuildHasher,
-    sync::{Arc, Mutex},
-};
-
 use {
     async_channel::Sender,
     libadwaita::{PreferencesGroup, gio::ListStore},
 };
 
-use crate::download::progress::{DownloadCommand, DownloadTask};
+use crate::download::progress::DownloadCommand;
 
 /// Widgets for the embedded download queue section (no `ToolbarView` wrapping).
 #[derive(Clone, Debug)]
@@ -29,24 +23,18 @@ pub struct QueueSection {
     pub group: PreferencesGroup,
 }
 
-/// Mutable shared state threaded through the download queue row lifecycle.
-struct RowContext<S: BuildHasher = RandomState> {
+/// Immutable context threaded through the download queue row lifecycle.
+struct RowContext {
     /// Command sender for issuing download commands.
-    cmd_sender: Arc<Sender<DownloadCommand>>,
-    /// Shared task map for task status lookups and updates.
-    tasks: Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
+    cmd_sender: Sender<DownloadCommand>,
     /// List model backing the queue view.
     model: ListStore,
 }
 
 /// Returns an owned copy of a row context for use in a `move` closure.
-fn clone_row_context<S>(ctx: &RowContext<S>) -> RowContext<S>
-where
-    S: BuildHasher,
-{
+fn clone_row_context(ctx: &RowContext) -> RowContext {
     RowContext {
-        cmd_sender: Arc::clone(&ctx.cmd_sender),
-        tasks: Arc::clone(&ctx.tasks),
+        cmd_sender: ctx.cmd_sender.clone(),
         model: ctx.model.clone(),
     }
 }

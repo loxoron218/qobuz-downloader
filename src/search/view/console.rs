@@ -3,7 +3,7 @@
 use std::{
     hint::black_box,
     sync::{
-        Arc, Mutex, PoisonError,
+        Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
 };
@@ -52,17 +52,23 @@ use crate::{
     },
 };
 
+/// Process-wide search result items; the single search view owns them.
+static SEARCH_ITEMS: OnceLock<Mutex<Vec<SearchResultItem>>> = OnceLock::new();
+
+/// Process-wide search-in-flight flag shared by entry and results.
+static SEARCH_LOADING: OnceLock<AtomicBool> = OnceLock::new();
+
 /// Handles ESC key press to pop the navigation view or reset the search scope.
+#[must_use]
 pub fn handle_key_pressed(
     key: Key,
-    scope: &Arc<Mutex<SearchScope>>,
     nav_view: &NavigationView,
     scope_selector: &DropDown,
 ) -> Propagation {
     if key.name().as_deref() != Some("Escape") {
         return Proceed;
     }
-    if *scope.lock().unwrap_or_else(PoisonError::into_inner) == All {
+    if SearchScope::from_u32(scope_selector.selected()) == All {
         let popped = nav_view.pop();
         for _ in [black_box(popped)] {}
         return Stop;
@@ -72,12 +78,8 @@ pub fn handle_key_pressed(
 }
 
 /// Handles back button click to pop the navigation view or reset the search scope.
-pub fn handle_back_clicked(
-    scope: &Arc<Mutex<SearchScope>>,
-    nav_view: &NavigationView,
-    scope_selector: &DropDown,
-) {
-    if *scope.lock().unwrap_or_else(PoisonError::into_inner) == All {
+pub fn handle_back_clicked(nav_view: &NavigationView, scope_selector: &DropDown) {
+    if SearchScope::from_u32(scope_selector.selected()) == All {
         let popped = nav_view.pop();
         for _ in [black_box(popped)] {}
         return;
@@ -190,8 +192,7 @@ fn setup_scope_selector(
     controller: &SearchController,
     search_entry: &SearchEntry,
     search_sender: Sender<SearchEvent>,
-    scope: Arc<Mutex<SearchScope>>,
-    settings: Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
 ) {
     let scope_controller = controller.clone();
     let scope_entry = search_entry.clone();
@@ -199,7 +200,6 @@ fn setup_scope_selector(
     let selected_notify = scope_selector.connect_selected_item_notify(move |widget| {
         let idx = widget.selected();
         let new_scope = SearchScope::from_u32(idx);
-        *scope.lock().unwrap_or_else(PoisonError::into_inner) = new_scope;
 
         let mut s = settings.lock().unwrap_or_else(PoisonError::into_inner);
         s.search_scope = idx;
@@ -228,7 +228,7 @@ pub fn build(
     cmd_sender: Sender<DownloadCommand>,
     browse_sender: Sender<BrowseEvent>,
 ) -> SearchWidgets {
-    let controller = SearchController::new(Arc::clone(&state.api_service));
+    let controller = SearchController::new(state.api_service.clone());
     let (search_sender, search_receiver) = unbounded::<SearchEvent>();
 
     let saved_scope = state
@@ -250,26 +250,24 @@ pub fn build(
     }));
     setup_texture_receiver(texture_event_receiver);
 
-    let items: Arc<Mutex<Vec<SearchResultItem>>> = Arc::new(Mutex::new(Vec::new()));
-    let is_loading: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
-    let cover_art_cache = state.cover_art_cache.clone();
-
-    let scope: Arc<Mutex<SearchScope>> = Arc::new(Mutex::new(SearchScope::from_u32(saved_scope)));
+    let items: &'static Mutex<Vec<SearchResultItem>> =
+        SEARCH_ITEMS.get_or_init(|| Mutex::new(Vec::new()));
+    let is_loading: &'static AtomicBool = SEARCH_LOADING.get_or_init(|| AtomicBool::new(false));
+    let cover_art_cache = state.cover_art_cache;
 
     let list_box_for_activation = list_box.clone();
 
     let ctx = SearchCtx {
         list_box,
-        items: Arc::clone(&items),
+        items,
         cover_art_cache,
         texture_sender,
         texture_register,
         toast_overlay: toast_overlay.clone(),
-        is_loading: Arc::clone(&is_loading),
-        settings: Arc::clone(&state.settings),
+        is_loading,
+        settings: state.settings,
         cmd_sender,
-        api_service: Arc::clone(&state.api_service),
-        scope: Arc::clone(&scope),
+        api_service: state.api_service.clone(),
         scope_selector: scope_selector.clone(),
     };
 
@@ -277,35 +275,32 @@ pub fn build(
         &search_entry,
         &controller,
         search_sender.clone(),
-        &is_loading,
+        is_loading,
         &toast_overlay,
-        &scope,
+        &scope_selector,
     );
     setup_search_receiver(search_receiver, ctx);
 
     setup_results_activation(
         &list_box_for_activation,
-        &items,
+        items,
         &state.api_service,
         browse_sender,
         &toast_overlay,
     );
-    let sw_scope = Arc::clone(&scope);
 
     setup_scope_selector(
         &scope_selector,
         &controller,
         &search_entry,
         search_sender,
-        scope,
-        Arc::clone(&state.settings),
+        state.settings,
     );
 
     SearchWidgets {
         root: toolbar,
         search_entry,
         scope_selector,
-        scope: sw_scope,
         header_bar,
     }
 }
@@ -315,27 +310,27 @@ fn connect_search_entry(
     entry: &SearchEntry,
     controller: &SearchController,
     sender: Sender<SearchEvent>,
-    is_loading: &Arc<AtomicBool>,
+    is_loading: &'static AtomicBool,
     toast_overlay: &ToastOverlay,
-    scope: &Arc<Mutex<SearchScope>>,
+    scope_selector: &DropDown,
 ) {
     let controller_search_started = controller.clone();
     let sender_clone = sender.clone();
-    let is_loading_clone = Arc::clone(is_loading);
+    let is_loading_clone = is_loading;
     let toast_overlay_clone = toast_overlay.clone();
-    let scope_clone = Arc::clone(scope);
+    let selector_started = scope_selector.clone();
 
     let search_started = entry.connect_search_started(move |entry| {
         let query = entry.text().to_string();
         if query.trim().is_empty() {
             return;
         }
-        let s = *scope_clone.lock().unwrap_or_else(PoisonError::into_inner);
+        let s = SearchScope::from_u32(selector_started.selected());
         trigger_search(
             &controller_search_started,
             &query,
             &sender_clone,
-            &is_loading_clone,
+            is_loading_clone,
             &toast_overlay_clone,
             s,
         );
@@ -343,23 +338,21 @@ fn connect_search_entry(
     for _ in [black_box(search_started)] {}
 
     let controller_activate = controller.clone();
-    let is_loading_activate = Arc::clone(is_loading);
+    let is_loading_activate = is_loading;
     let toast_overlay_activate = toast_overlay.clone();
-    let scope_activate = Arc::clone(scope);
+    let selector_activate = scope_selector.clone();
 
     let activated = entry.connect_activate(move |entry| {
         let query = entry.text().to_string();
         if query.trim().is_empty() {
             return;
         }
-        let s = *scope_activate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let s = SearchScope::from_u32(selector_activate.selected());
         trigger_search(
             &controller_activate,
             &query,
             &sender,
-            &is_loading_activate,
+            is_loading_activate,
             &toast_overlay_activate,
             s,
         );
@@ -372,7 +365,7 @@ fn trigger_search(
     controller: &SearchController,
     query: &str,
     sender: &Sender<SearchEvent>,
-    is_loading: &Arc<AtomicBool>,
+    is_loading: &'static AtomicBool,
     toast_overlay: &ToastOverlay,
     scope: SearchScope,
 ) {

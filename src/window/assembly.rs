@@ -4,7 +4,7 @@ use std::{
     fs::{read_dir, remove_file},
     hint::black_box,
     path::Path,
-    sync::{Arc, PoisonError},
+    sync::{Mutex, PoisonError},
 };
 
 use {
@@ -99,13 +99,15 @@ fn cleanup_orphaned_part_files(download_dir: &Path) {
 }
 
 /// Handles shutdown: cancels active downloads, closes window to trigger settings save.
-fn handle_force_shutdown(state: &AppState, cmd_sender: &Sender<DownloadCommand>) {
+fn handle_force_shutdown(
+    settings: &'static Mutex<AppSettings>,
+    cmd_sender: &Sender<DownloadCommand>,
+) {
     if let Err(err) = cmd_sender.send_blocking(Shutdown) {
         eprintln!("ERROR: Failed to send shutdown command during force shutdown error={err}");
     }
 
-    let dir = state
-        .settings
+    let dir = settings
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .download_directory
@@ -129,17 +131,15 @@ fn restore_window_size(window: &ApplicationWindow, state: &AppState) {
 
 /// Connects the window close handler to save geometry settings.
 fn wire_close_handler(state: &AppState, window: &ApplicationWindow) {
-    let state_close = state.clone();
+    let settings_close = state.settings;
     let close_request = window.connect_close_request(move |win| {
-        let mut settings = state_close
-            .settings
+        let mut settings = settings_close
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         settings.window_width = win.width();
         settings.window_height = win.height();
         drop(settings);
-        let settings = state_close
-            .settings
+        let settings = settings_close
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         log_save_settings_error(&settings);
@@ -190,7 +190,7 @@ pub fn build_window(app: &Application, state: &AppState) -> ApplicationWindow {
     let (auth_sender, auth_receiver) = unbounded::<AuthEvent>();
     let (browse_sender, browse_receiver) = unbounded::<BrowseEvent>();
 
-    let download_manager = DownloadManager::new(Arc::clone(&state.api_service));
+    let download_manager = DownloadManager::new();
 
     let nav_view = NavigationView::builder()
         .css_classes(["main-navigation"])
@@ -201,8 +201,6 @@ pub fn build_window(app: &Application, state: &AppState) -> ApplicationWindow {
         state,
         download_manager.cmd_sender(),
         download_manager.evt_receiver(),
-        &download_manager.tasks_handle(),
-        &download_manager.cancel_signals_handle(),
     );
     let dashboard_page = NavigationPage::builder()
         .child(&dashboard_widgets.root)
@@ -275,15 +273,15 @@ pub fn build_window(app: &Application, state: &AppState) -> ApplicationWindow {
     cleanup_orphaned_parts_for_state(state);
 
     {
-        let state_sd = state.clone();
+        let settings_sd = state.settings;
         let cmd_sd = download_manager.cmd_sender();
         let shutdown = app.connect_shutdown(move |_| {
-            handle_force_shutdown(&state_sd, &cmd_sd);
+            handle_force_shutdown(settings_sd, &cmd_sd);
         });
         for _ in [black_box(shutdown)] {}
     }
 
-    download_manager.start_worker();
+    download_manager.start_worker(&state.api_service);
 
     attempt_keyring_login(state, &auth_sender);
 
@@ -338,7 +336,8 @@ fn wire_header_buttons(ctx: &HeaderButtonCtx<'_>) {
         });
         for _ in [black_box(search_clicked)] {}
 
-        let state_for_dialog = state.clone();
+        let settings_for_dialog = state.settings;
+        let auth_state_for_dialog = state.auth_state;
         let window_for_dialog = window.clone();
         let toolbar_for_logout = toolbar.clone();
         let login_header_for_logout = login_header.clone();
@@ -350,7 +349,12 @@ fn wire_header_buttons(ctx: &HeaderButtonCtx<'_>) {
                 &login_root_for_logout,
                 &login_header_for_logout,
             );
-            let dialog = editor::build(&state_for_dialog, on_logout, &window_for_dialog);
+            let dialog = editor::build(
+                settings_for_dialog,
+                auth_state_for_dialog,
+                on_logout,
+                &window_for_dialog,
+            );
             dialog.present(Some(&window_for_dialog));
         });
         for _ in [black_box(settings_clicked)] {}

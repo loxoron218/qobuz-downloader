@@ -3,7 +3,7 @@
 use std::{
     hint::black_box,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{Mutex, OnceLock, PoisonError},
 };
 
 use libadwaita::{
@@ -18,24 +18,28 @@ use libadwaita::{
 };
 
 use crate::{
-    app::AppState,
     audio_quality::Quality::{self, Flac16_44, Flac24_96, Flac24_192, Mp3_320},
-    auth::{keyring::delete, session::AuthState::Unauthenticated},
-    preferences::settings::save_settings,
+    auth::{
+        keyring::delete,
+        session::AuthState::{self, Unauthenticated},
+    },
+    preferences::settings::{AppSettings, save_settings},
 };
+
+/// Directory chosen in the open preferences dialog; one dialog at a time.
+static SELECTED_DIR: OnceLock<Mutex<PathBuf>> = OnceLock::new();
 
 /// Reads the stored default audio quality from the shared settings.
 ///
 /// # Arguments
 ///
-/// * `state` - Shared application state holding the settings
+/// * `settings` - Shared application settings
 ///
 /// # Returns
 ///
 /// * `Quality` - The stored default audio quality
-pub fn initial_quality(state: &AppState) -> Quality {
-    state
-        .settings
+pub fn initial_quality(settings: &'static Mutex<AppSettings>) -> Quality {
+    settings
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .default_quality
@@ -63,7 +67,7 @@ const fn index_to_quality(index: u32) -> Quality {
 
 /// Handles the result of a folder selection dialog.
 fn on_folder_selected(
-    selected_dir: &Arc<Mutex<PathBuf>>,
+    selected_dir: &'static Mutex<PathBuf>,
     dir_row: &ActionRow,
     result: Result<File, Error>,
 ) {
@@ -79,17 +83,13 @@ fn on_folder_selected(
 /// Connects the browse button to open a folder selection dialog.
 fn connect_folder_picker(
     window: &impl IsA<Window>,
-    selected_dir: &Arc<Mutex<PathBuf>>,
+    selected_dir: &'static Mutex<PathBuf>,
     directory_row: &ActionRow,
     browse_button: &Button,
 ) {
     let window = window.clone();
-    let selected_weak: Weak<Mutex<PathBuf>> = Arc::downgrade(selected_dir);
     let dir_row = directory_row.clone();
     let browse_clicked = browse_button.connect_clicked(move |_| {
-        let Some(selected_dir) = selected_weak.upgrade() else {
-            return;
-        };
         let file_dialog = FileDialog::new();
         file_dialog.set_title("Select Download Directory");
 
@@ -103,7 +103,7 @@ fn connect_folder_picker(
 
         let dir_row = dir_row.clone();
         file_dialog.select_folder(Some(&window), Option::<&Cancellable>::None, move |result| {
-            on_folder_selected(&selected_dir, &dir_row, result);
+            on_folder_selected(selected_dir, &dir_row, result);
         });
     });
     for _ in [black_box(browse_clicked)] {}
@@ -118,7 +118,7 @@ fn connect_folder_picker(
 /// # Returns
 ///
 /// * `String` - Display form of the selected directory
-fn directory_subtitle(selected_dir: &Arc<Mutex<PathBuf>>) -> String {
+fn directory_subtitle(selected_dir: &'static Mutex<PathBuf>) -> String {
     selected_dir
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -130,11 +130,13 @@ fn directory_subtitle(selected_dir: &Arc<Mutex<PathBuf>>) -> String {
 ///
 /// # Arguments
 ///
-/// * `state` - Shared application state
+/// * `settings` - Shared application settings
+/// * `auth_state` - Shared authentication state
 /// * `on_logout` - Callback invoked when the user clicks the Logout button
 /// * `window` - Parent window for presenting the file chooser dialog
 pub fn build(
-    state: &AppState,
+    settings: &'static Mutex<AppSettings>,
+    auth_state: &'static Mutex<AuthState>,
     on_logout: Box<dyn Fn() + 'static>,
     window: &impl IsA<Window>,
 ) -> PreferencesDialog {
@@ -155,18 +157,15 @@ pub fn build(
         .build();
 
     let dir_path = {
-        let settings = state
-            .settings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        settings.download_directory.clone()
+        let guard = settings.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.download_directory.clone()
     };
 
-    let selected_dir = Arc::new(Mutex::new(dir_path));
+    let selected_dir: &'static Mutex<PathBuf> = SELECTED_DIR.get_or_init(|| Mutex::new(dir_path));
 
     let directory_row = ActionRow::builder()
         .title("Download Directory")
-        .subtitle(directory_subtitle(&selected_dir))
+        .subtitle(directory_subtitle(selected_dir))
         .css_classes(["directory-row"])
         .tooltip_text("Download directory setting")
         .build();
@@ -178,7 +177,7 @@ pub fn build(
         .build();
     directory_row.add_suffix(&browse_button);
 
-    connect_folder_picker(window, &selected_dir, &directory_row, &browse_button);
+    connect_folder_picker(window, selected_dir, &directory_row, &browse_button);
 
     let quality_model = StringList::new(&[
         "MP3 320kbps",
@@ -187,7 +186,7 @@ pub fn build(
         "FLAC 24-bit / 192kHz",
     ]);
 
-    let default_quality = initial_quality(state);
+    let default_quality = initial_quality(settings);
 
     let quality_row = ComboRow::builder()
         .title("Default Audio Quality")
@@ -230,19 +229,17 @@ pub fn build(
 
     {
         let quality_row = quality_row;
-        let state = state.clone();
 
         let dialog_closed = dialog.connect_closed(move |_| {
-            save_preferences_from_dialog(&state, &selected_dir, &quality_row);
+            save_preferences_from_dialog(settings, selected_dir, &quality_row);
         });
         for _ in [black_box(dialog_closed)] {}
     }
 
     {
         let dialog_weak = dialog.downgrade();
-        let state = state.clone();
         let logout_clicked = logout_button.connect_clicked(move |_| {
-            perform_logout(&state, &dialog_weak, &on_logout);
+            perform_logout(auth_state, &dialog_weak, &on_logout);
         });
         for _ in [black_box(logout_clicked)] {}
     }
@@ -252,14 +249,11 @@ pub fn build(
 
 /// Saves preferences from the dialog widgets to settings.
 fn save_preferences_from_dialog(
-    state: &AppState,
-    selected_dir: &Arc<Mutex<PathBuf>>,
+    settings: &'static Mutex<AppSettings>,
+    selected_dir: &'static Mutex<PathBuf>,
     quality_row: &ComboRow,
 ) {
-    let mut settings = state
-        .settings
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut settings = settings.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = selected_dir.lock().unwrap_or_else(PoisonError::into_inner);
     if !dir.as_os_str().is_empty() {
         settings.download_directory.clone_from(&dir);
@@ -279,7 +273,7 @@ fn save_preferences_from_dialog(
 
 /// Performs logout: deletes keyring, resets auth, closes dialog, invokes callback.
 fn perform_logout(
-    state: &AppState,
+    auth_state: &'static Mutex<AuthState>,
     dialog_weak: &WeakRef<PreferencesDialog>,
     on_logout: &dyn Fn(),
 ) {
@@ -287,11 +281,8 @@ fn perform_logout(
         eprintln!("WARN: Failed to delete keyring credentials error={err}");
     }
     {
-        let mut auth_state = state
-            .auth_state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *auth_state = Unauthenticated;
+        let mut guard = auth_state.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Unauthenticated;
     }
     if let Some(dialog) = dialog_weak.upgrade() {
         let closed = dialog.close();

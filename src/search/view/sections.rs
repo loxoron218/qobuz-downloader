@@ -2,7 +2,7 @@
 
 use std::{
     hint::black_box,
-    sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed},
+    sync::{Mutex, PoisonError, atomic::Ordering::Relaxed},
 };
 
 use {
@@ -24,7 +24,7 @@ use crate::{
     search::{
         query::{
             SearchEvent::{self, Error, Results},
-            SearchScope::All,
+            SearchScope::{self, All},
         },
         view::{
             ActivationTarget::{self, Album, Artist, Playlist},
@@ -115,7 +115,7 @@ fn handle_search_event(event: SearchEvent, ctx: &SearchCtx) {
 /// Adds album items to the item vector.
 fn populate_album_items(
     result: &SearchResult,
-    items: &Arc<Mutex<Vec<SearchResultItem>>>,
+    items: &'static Mutex<Vec<SearchResultItem>>,
     limit_to_five: bool,
 ) {
     let Some(albums) = &result.albums else { return };
@@ -164,7 +164,7 @@ fn populate_album_items(
 /// Adds artist items to the item vector.
 fn populate_artist_items(
     result: &SearchResult,
-    items: &Arc<Mutex<Vec<SearchResultItem>>>,
+    items: &'static Mutex<Vec<SearchResultItem>>,
     limit_to_five: bool,
 ) {
     let Some(artists) = &result.artists else {
@@ -192,7 +192,7 @@ fn populate_artist_items(
 /// Adds playlist items to the item vector.
 fn populate_playlist_items(
     result: &SearchResult,
-    items: &Arc<Mutex<Vec<SearchResultItem>>>,
+    items: &'static Mutex<Vec<SearchResultItem>>,
     limit_to_five: bool,
 ) {
     let Some(playlists) = &result.playlists else {
@@ -247,15 +247,12 @@ fn populate_results(ctx: &SearchCtx, result: &SearchResult, query: &str) {
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
 
-    let is_all = matches!(
-        *ctx.scope.lock().unwrap_or_else(PoisonError::into_inner),
-        All
-    );
+    let is_all = matches!(SearchScope::from_u32(ctx.scope_selector.selected()), All);
 
-    populate_track_items(result, &ctx.items, is_all);
-    populate_album_items(result, &ctx.items, is_all);
-    populate_artist_items(result, &ctx.items, is_all);
-    populate_playlist_items(result, &ctx.items, is_all);
+    populate_track_items(result, ctx.items, is_all);
+    populate_album_items(result, ctx.items, is_all);
+    populate_artist_items(result, ctx.items, is_all);
+    populate_playlist_items(result, ctx.items, is_all);
 
     let items_empty = ctx
         .items
@@ -305,7 +302,7 @@ const fn item_category(item: &SearchResultItem) -> SearchCategory {
 /// Adds track items to the item vector.
 fn populate_track_items(
     result: &SearchResult,
-    items: &Arc<Mutex<Vec<SearchResultItem>>>,
+    items: &'static Mutex<Vec<SearchResultItem>>,
     limit_to_five: bool,
 ) {
     let Some(tracks) = &result.tracks else { return };

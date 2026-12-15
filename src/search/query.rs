@@ -1,44 +1,40 @@
 //! Search query logic for catalog search with scope support.
 
 use std::{
-    fmt::{Debug, Formatter, Result},
-    result::Result as StdResult,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    fmt::{Debug, Formatter, Result as FmtResult},
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
 
 use {
-    async_channel::Sender,
-    libadwaita::gio::spawn_blocking,
-    qobuz_api::{
-        api::{content::records::SearchResult, service_state::QobuzApiService},
-        errors::QobuzApiError,
+    async_channel::Sender, libadwaita::gio::spawn_blocking,
+    qobuz_api::api::content::records::SearchResult,
+};
+
+use crate::{
+    api_service::ApiServiceHandle,
+    app_error::AppError,
+    search::query::{
+        SearchEvent::{Error, Results},
+        SearchScope::{Albums, All, Artists, Playlists, Tracks},
     },
 };
 
-use crate::search::query::{
-    SearchEvent::{Error, Results},
-    SearchScope::{Albums, All, Artists, Playlists, Tracks},
-};
+/// Monotonic source of search query IDs; the newest query wins and
+/// stale responses are dropped in `execute_search_scoped`.
+static NEXT_QUERY_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Manages search queries and dispatches results to the GUI thread.
 #[derive(Clone)]
 pub struct SearchController {
-    /// Shared API client.
-    api_service: Arc<Mutex<QobuzApiService>>,
-    /// Monotonic counter for discarding stale results.
-    query_counter: Arc<AtomicU64>,
+    /// Handle to the API service actor.
+    api_service: ApiServiceHandle,
 }
 
 impl SearchController {
     /// Creates a new search controller.
-    pub fn new(api_service: Arc<Mutex<QobuzApiService>>) -> Self {
-        Self {
-            api_service,
-            query_counter: Arc::new(AtomicU64::new(0)),
-        }
+    #[must_use]
+    pub const fn new(api_service: ApiServiceHandle) -> Self {
+        Self { api_service }
     }
 
     /// Submits a scoped search query.
@@ -47,29 +43,19 @@ impl SearchController {
             return;
         }
 
-        let query_id = self.query_counter.fetch_add(1, Relaxed);
-        let current_counter = Arc::clone(&self.query_counter);
-        let api_service = Arc::clone(&self.api_service);
+        let query_id = NEXT_QUERY_ID.fetch_add(1, Relaxed);
+        let api_service = self.api_service.clone();
         let query = query.to_string();
 
         drop(spawn_blocking(move || {
-            execute_search_scoped(
-                query,
-                scope,
-                query_id,
-                &current_counter,
-                &api_service,
-                &sender,
-            );
+            execute_search_scoped(query, scope, query_id, &api_service, &sender);
         }));
     }
 }
 
 impl Debug for SearchController {
-    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
-        f.debug_struct("SearchController")
-            .field("query_counter", &self.query_counter)
-            .finish_non_exhaustive()
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("SearchController").finish_non_exhaustive()
     }
 }
 
@@ -136,66 +122,52 @@ fn execute_search_scoped(
     query: String,
     scope: SearchScope,
     query_id: u64,
-    current_counter: &Arc<AtomicU64>,
-    api_service: &Arc<Mutex<QobuzApiService>>,
+    api_service: &ApiServiceHandle,
     sender: &Sender<SearchEvent>,
 ) {
-    let result = match scope {
-        All => api_service
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .search_catalog(&query, Some(20), None),
-        Albums => {
-            let albums = api_service
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .search_albums(&query, Some(20), None);
-            albums.map(|a| SearchResult {
-                albums: Some(a),
-                artists: None,
-                tracks: None,
-                playlists: None,
-            })
-        }
-        Tracks => {
-            let tracks = api_service
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .search_tracks(&query, Some(20), None);
-            tracks.map(|t| SearchResult {
-                albums: None,
-                artists: None,
-                tracks: Some(t),
-                playlists: None,
-            })
-        }
-        Artists => {
-            let artists = api_service
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .search_artists(&query, Some(20), None);
-            artists.map(|a| SearchResult {
-                albums: None,
-                artists: Some(a),
-                tracks: None,
-                playlists: None,
-            })
-        }
-        Playlists => {
-            let playlists = api_service
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .search_playlists(&query, Some(20), None);
-            playlists.map(|p| SearchResult {
-                albums: None,
-                artists: None,
-                tracks: None,
-                playlists: Some(p),
-            })
-        }
-    };
+    let query_for_search = query.clone();
+    let result = api_service
+        .run(move |api| {
+            let result = match scope {
+                All => api.search_catalog(&query_for_search, Some(20), None),
+                Albums => api
+                    .search_albums(&query_for_search, Some(20), None)
+                    .map(|a| SearchResult {
+                        albums: Some(a),
+                        artists: None,
+                        tracks: None,
+                        playlists: None,
+                    }),
+                Tracks => api
+                    .search_tracks(&query_for_search, Some(20), None)
+                    .map(|t| SearchResult {
+                        albums: None,
+                        artists: None,
+                        tracks: Some(t),
+                        playlists: None,
+                    }),
+                Artists => api
+                    .search_artists(&query_for_search, Some(20), None)
+                    .map(|a| SearchResult {
+                        albums: None,
+                        artists: Some(a),
+                        tracks: None,
+                        playlists: None,
+                    }),
+                Playlists => api
+                    .search_playlists(&query_for_search, Some(20), None)
+                    .map(|p| SearchResult {
+                        albums: None,
+                        artists: None,
+                        tracks: None,
+                        playlists: Some(p),
+                    }),
+            };
+            result.map_err(AppError::from)
+        })
+        .unwrap_or_else(Err);
 
-    if is_stale_query(current_counter, query_id, &query) {
+    if is_stale_query(query_id, &query) {
         return;
     }
 
@@ -207,8 +179,8 @@ fn execute_search_scoped(
 }
 
 /// Checks if the current search query is stale.
-fn is_stale_query(counter: &Arc<AtomicU64>, query_id: u64, query: &str) -> bool {
-    let stale = counter.load(Relaxed) != query_id.saturating_add(1);
+fn is_stale_query(query_id: u64, query: &str) -> bool {
+    let stale = NEXT_QUERY_ID.load(Relaxed) != query_id.saturating_add(1);
     if stale {
         println!("Discarding stale search result query={query}");
     }
@@ -216,10 +188,7 @@ fn is_stale_query(counter: &Arc<AtomicU64>, query_id: u64, query: &str) -> bool 
 }
 
 /// Converts a search result into a `SearchEvent`.
-fn search_result_to_event(
-    result: StdResult<SearchResult, QobuzApiError>,
-    query: String,
-) -> SearchEvent {
+fn search_result_to_event(result: Result<SearchResult, AppError>, query: String) -> SearchEvent {
     match result {
         Ok(result) => {
             println!("Search completed query={query}");

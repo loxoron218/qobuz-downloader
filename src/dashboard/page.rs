@@ -1,10 +1,8 @@
 //! Dashboard page construction and quality settings.
 
 use std::{
-    collections::HashMap,
-    hash::BuildHasher,
     hint::black_box,
-    sync::{Arc, Mutex, PoisonError, atomic::AtomicBool},
+    sync::{Mutex, PoisonError},
 };
 
 use {
@@ -31,9 +29,12 @@ use crate::{
     },
     download::{
         monitor::ledger::build_queue_section,
-        progress::{DownloadCommand, DownloadEvent, DownloadTask},
+        progress::{DownloadCommand, DownloadEvent},
     },
-    preferences::{editor::initial_quality, settings::save_settings},
+    preferences::{
+        editor::initial_quality,
+        settings::{AppSettings, save_settings},
+    },
     shell::{build_content_clamp, wrap_clamp_in_scrolled},
 };
 
@@ -79,23 +80,17 @@ const fn quality_to_combo_index(quality: Quality) -> u32 {
 }
 
 /// Updates the default quality in settings and persists to disk.
-fn update_saved_quality(state: &AppState, quality: Quality) {
-    let mut settings = state
-        .settings
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    settings.default_quality = quality;
-    drop(settings);
-    save_current_settings(state);
+fn update_saved_quality(settings: &'static Mutex<AppSettings>, quality: Quality) {
+    let mut guard = settings.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.default_quality = quality;
+    drop(guard);
+    save_current_settings(settings);
 }
 
 /// Persists current settings to disk, logging any error silently.
-fn save_current_settings(state: &AppState) {
-    let settings = state
-        .settings
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Err(err) = save_settings(&settings) {
+fn save_current_settings(settings: &'static Mutex<AppSettings>) {
+    let guard = settings.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Err(err) = save_settings(&guard) {
         eprintln!("WARN: Failed to save settings error={err}");
     }
 }
@@ -107,19 +102,12 @@ fn save_current_settings(state: &AppState) {
 /// * `state` - Shared application state
 /// * `cmd_sender` - Channel sender for download commands
 /// * `evt_receiver` - Channel receiver for download events
-/// * `tasks` - Shared task map from the download manager
-/// * `cancel_signals` - Shared cancel signals map for direct cancellation
-pub fn build<S, R>(
+#[must_use]
+pub fn build(
     state: &AppState,
     cmd_sender: Sender<DownloadCommand>,
     evt_receiver: Receiver<DownloadEvent>,
-    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    cancel_signals: &Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
-) -> DashboardWidgets
-where
-    S: BuildHasher + 'static,
-    R: BuildHasher + 'static,
-{
+) -> DashboardWidgets {
     let title_label = Label::builder()
         .label("Dashboard")
         .css_classes(["dashboard-title"])
@@ -154,8 +142,7 @@ where
     download_group.add(&download_button);
     main_box.append(&download_group);
 
-    let queue_section =
-        build_queue_section(evt_receiver, cmd_sender.clone(), tasks, cancel_signals);
+    let queue_section = build_queue_section(evt_receiver, cmd_sender.clone());
     main_box.append(&queue_section.group);
 
     main_clamp.set_child(Some(&main_box));
@@ -166,8 +153,8 @@ where
     toolbar.set_content(Some(&toast_overlay));
 
     let download_button_btn = download_button.clone();
-    let api_service = Arc::clone(&state.api_service);
-    let state = state.clone();
+    let api_service = state.api_service.clone();
+    let settings = state.settings;
 
     let download_handler = download_button.connect_clicked(move |_| {
         let text = url_entry.text().to_string();
@@ -176,14 +163,13 @@ where
         };
         let quality = combo_index_to_quality(quality_combo.selected());
         println!("Dashboard download initiated quality={quality} input={text}");
-        update_saved_quality(&state, quality);
-        let output_dir = state
-            .settings
+        update_saved_quality(settings, quality);
+        let output_dir = settings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .download_directory
             .clone();
-        save_current_settings(&state);
+        save_current_settings(settings);
 
         download_button_btn.set_sensitive(false);
         let fetching_toast = create_persistent_toast("Fetching metadata...", &toast_overlay);
@@ -239,7 +225,7 @@ fn build_download_controls(state: &AppState) -> DownloadControls {
         "FLAC 24-bit / 192kHz",
     ]);
 
-    let default_quality = initial_quality(state);
+    let default_quality = initial_quality(state.settings);
 
     let quality_combo = ComboRow::builder()
         .title("Audio Quality")

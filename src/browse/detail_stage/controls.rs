@@ -6,7 +6,7 @@
 use std::{
     hint::black_box,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Mutex, PoisonError},
 };
 
 use {
@@ -365,7 +365,7 @@ pub fn build_detail_controls(
 pub fn connect_download_click<F>(
     button: &Button,
     quality_dropdown: &DropDown,
-    settings: Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
     toast_overlay: &ToastOverlay,
     f: F,
 ) where

@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, PoisonError},
+    sync::{Mutex, PoisonError},
 };
 
 use {
@@ -17,6 +17,7 @@ use {
 };
 
 use crate::{
+    api_service::ApiServiceHandle,
     app::AppState,
     auth::{
         login_form::{
@@ -25,7 +26,7 @@ use crate::{
         },
         session::{
             AuthEvent::{self, Authenticated, AuthenticationFailed},
-            AuthState::{Authenticated as StateAuthenticated, Unauthenticated},
+            AuthState::{self, Authenticated as StateAuthenticated, Unauthenticated},
             perform_keyring_login,
         },
     },
@@ -35,6 +36,7 @@ use crate::{
         artist_spotlight, playlist_collection,
     },
     download::progress::DownloadCommand,
+    preferences::settings::AppSettings,
 };
 
 /// Sets up the auth event receiver to update the UI on auth state changes.
@@ -48,7 +50,7 @@ pub fn setup_auth_receiver(
 ) {
     let toolbar = toolbar.clone();
     let nav_view = nav_view.clone();
-    let state = state.clone();
+    let auth_state = state.auth_state;
     let login_widgets = login_widgets.clone();
     let login_header = login_header.clone();
 
@@ -56,7 +58,7 @@ pub fn setup_auth_receiver(
         while let Ok(event) = receiver.recv().await {
             handle_auth_event(
                 &event,
-                &state,
+                auth_state,
                 &toolbar,
                 &nav_view,
                 &login_widgets,
@@ -69,7 +71,7 @@ pub fn setup_auth_receiver(
 /// Handles a single auth event by updating state and UI.
 fn handle_auth_event(
     event: &AuthEvent,
-    state: &AppState,
+    auth_state: &'static Mutex<AuthState>,
     toolbar: &ToolbarView,
     nav_view: &NavigationView,
     login_widgets: &LoginWidgets,
@@ -79,11 +81,8 @@ fn handle_auth_event(
         Authenticated { user_id } => {
             println!("Authentication successful user_id={user_id}");
             {
-                let mut auth_state = state
-                    .auth_state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                *auth_state = StateAuthenticated {
+                let mut guard = auth_state.lock().unwrap_or_else(PoisonError::into_inner);
+                *guard = StateAuthenticated {
                     user_id: user_id.clone(),
                 };
             }
@@ -94,11 +93,8 @@ fn handle_auth_event(
         AuthenticationFailed { error: err_msg } => {
             eprintln!("ERROR: Authentication failed error={err_msg}");
             {
-                let mut auth_state = state
-                    .auth_state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                *auth_state = Unauthenticated;
+                let mut guard = auth_state.lock().unwrap_or_else(PoisonError::into_inner);
+                *guard = Unauthenticated;
             }
             if !err_msg.is_empty() {
                 login_widgets.error_label.set_text(err_msg);
@@ -126,7 +122,7 @@ fn reset_login_sensitivity(login_widgets: &LoginWidgets) {
 
 /// Attempts automatic login using stored keyring credentials on startup.
 pub fn attempt_keyring_login(state: &AppState, sender: &Sender<AuthEvent>) {
-    let api_service = Arc::clone(&state.api_service);
+    let api_service = state.api_service.clone();
     let sender = sender.clone();
     drop(spawn_blocking(move || {
         let result = perform_keyring_login(&api_service);
@@ -157,7 +153,8 @@ pub fn setup_browse_receiver(
     cmd_sender: Sender<DownloadCommand>,
 ) {
     let nav_view = nav_view.clone();
-    let state = state.clone();
+    let settings = state.settings;
+    let api_service = state.api_service.clone();
     let cmd_sender = cmd_sender;
     let mut pending_albums = HashMap::<String, AlbumDetailWidgets>::new();
 
@@ -165,7 +162,8 @@ pub fn setup_browse_receiver(
         while let Ok(event) = receiver.recv().await {
             handle_browse_event(
                 event,
-                &state,
+                settings,
+                &api_service,
                 &cmd_sender,
                 &browse_sender,
                 &nav_view,
@@ -178,7 +176,8 @@ pub fn setup_browse_receiver(
 /// Handles a browse event by pushing the appropriate detail view or logging errors.
 fn handle_browse_event(
     event: BrowseEvent,
-    state: &AppState,
+    settings: &'static Mutex<AppSettings>,
+    api_service: &ApiServiceHandle,
     cmd_sender: &Sender<DownloadCommand>,
     browse_sender: &Sender<BrowseEvent>,
     nav_view: &NavigationView,
@@ -204,20 +203,10 @@ fn handle_browse_event(
                 eprintln!("ERROR: Received tracks for unknown album page album_id={album_id}");
                 return;
             };
-            populate_tracks(
-                &widgets,
-                &album,
-                &tracks,
-                Arc::clone(&state.settings),
-                cmd_sender.clone(),
-            );
+            populate_tracks(&widgets, &album, &tracks, settings, cmd_sender.clone());
         }
         Playlist { playlist } => {
-            let root = playlist_collection::build(
-                &playlist,
-                Arc::clone(&state.settings),
-                cmd_sender.clone(),
-            );
+            let root = playlist_collection::build(&playlist, settings, cmd_sender.clone());
             let page = NavigationPage::builder()
                 .child(&root)
                 .tag("Playlist")
@@ -230,9 +219,9 @@ fn handle_browse_event(
             let root = artist_spotlight::build(
                 &artist,
                 &albums,
-                Arc::clone(&state.settings),
+                settings,
                 cmd_sender.clone(),
-                &state.api_service,
+                api_service,
                 browse_sender,
             );
             let page = NavigationPage::builder()

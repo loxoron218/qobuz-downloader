@@ -2,7 +2,7 @@
 
 use std::{
     hint::black_box,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Mutex, PoisonError},
 };
 
 use {
@@ -212,7 +212,7 @@ fn build_hires_indicator(item: &SearchResultItem) -> Box {
 
 /// Enqueues a download using settings for quality and output directory.
 fn enqueue_from_settings(
-    settings: &Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
     cmd_sender: &Sender<DownloadCommand>,
     item: &DownloadItem,
 ) {
@@ -301,12 +301,12 @@ fn create_split_button(item: &SearchResultItem, ctx: &SearchCtx) -> SplitButton 
     };
 
     {
-        let settings = Arc::clone(&ctx.settings);
+        let settings = ctx.settings;
         let cmd_sender = ctx.cmd_sender.clone();
         let item = download_item.clone();
         let toast_overlay = ctx.toast_overlay.clone();
         let download_clicked = split_button.connect_clicked(move |_| {
-            enqueue_from_settings(&settings, &cmd_sender, &item);
+            enqueue_from_settings(settings, &cmd_sender, &item);
             let toast = Toast::new("Added to download queue");
             toast.set_timeout(2);
             toast_overlay.add_toast(toast);
@@ -315,13 +315,13 @@ fn create_split_button(item: &SearchResultItem, ctx: &SearchCtx) -> SplitButton 
     }
 
     {
-        let settings = Arc::clone(&ctx.settings);
+        let settings = ctx.settings;
         let cmd_sender = ctx.cmd_sender.clone();
         let item = download_item;
         let p = popover;
         let toast_overlay = ctx.toast_overlay.clone();
         let queue_clicked = queue_button.connect_clicked(move |_| {
-            enqueue_from_settings(&settings, &cmd_sender, &item);
+            enqueue_from_settings(settings, &cmd_sender, &item);
             let toast = Toast::new("Added to download queue");
             toast.set_timeout(2);
             toast_overlay.add_toast(toast);

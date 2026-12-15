@@ -2,7 +2,7 @@
 
 use std::{
     hint::black_box,
-    sync::{Arc, Mutex, atomic::AtomicU64},
+    sync::{Mutex, atomic::AtomicU64},
 };
 
 use {
@@ -18,13 +18,11 @@ use {
         },
         prelude::{AccessibleExtManual, BoxExt, GestureSingleExt, WidgetExt},
     },
-    qobuz_api::api::{
-        content::records::{Album, Artist},
-        service_state::QobuzApiService,
-    },
+    qobuz_api::api::content::records::{Album, Artist},
 };
 
 use crate::{
+    api_service::ApiServiceHandle,
     browse::{
         BrowseEvent, browse_album,
         detail_stage::{
@@ -58,9 +56,9 @@ use crate::{
 pub fn build(
     artist: &Artist,
     albums: &[Album],
-    settings: Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
     cmd_sender: Sender<DownloadCommand>,
-    api_service: &Arc<Mutex<QobuzApiService>>,
+    api_service: &ApiServiceHandle,
     browse_sender: &Sender<BrowseEvent>,
 ) -> ToolbarView {
     let name = artist.name.as_deref().unwrap_or("Artist");
@@ -241,15 +239,15 @@ fn build_album_row(album: &Album) -> Box {
 fn attach_album_nav_handler(
     gesture: &GestureClick,
     album_id: String,
-    api_service: &Arc<Mutex<QobuzApiService>>,
+    api_service: &ApiServiceHandle,
     browse_sender: &Sender<BrowseEvent>,
     toast_overlay: &ToastOverlay,
 ) {
-    let api = Arc::clone(api_service);
+    let api = api_service.clone();
     let sender = browse_sender.clone();
     let id = album_id;
     let overlay = toast_overlay.clone();
-    let last_nav_ms: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+    let last_nav_ms = AtomicU64::new(0);
     let album_nav_handler = gesture.connect_pressed(move |_, _, _, _| {
         if !debounce_elapsed(&last_nav_ms, 500) {
             return;
@@ -257,7 +255,7 @@ fn attach_album_nav_handler(
         let toast = Toast::new("Opening album…");
         toast.set_timeout(2);
         overlay.add_toast(toast);
-        browse_album(Arc::clone(&api), id.clone(), sender.clone());
+        browse_album(api.clone(), id.clone(), sender.clone());
     });
     for _ in [black_box(album_nav_handler)] {}
 }
@@ -267,7 +265,7 @@ fn wire_download_button(
     button: &Button,
     quality_dropdown: &DropDown,
     artist: &Artist,
-    settings: Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
     cmd_sender: Sender<DownloadCommand>,
     toast_overlay: &ToastOverlay,
 ) {

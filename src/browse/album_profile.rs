@@ -1,6 +1,6 @@
 //! Album detail view UI.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use {
     async_channel::Sender,
@@ -110,7 +110,7 @@ pub fn populate_tracks(
     widgets: &AlbumDetailWidgets,
     album: &Album,
     tracks: &[Track],
-    settings: Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
     cmd_sender: Sender<DownloadCommand>,
 ) {
     while let Some(child) = widgets.track_container.first_child() {
@@ -205,7 +205,7 @@ fn wire_download_button(
     button: &Button,
     quality_dropdown: &DropDown,
     album: &Album,
-    settings: Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
     cmd_sender: Sender<DownloadCommand>,
     toast_overlay: &ToastOverlay,
 ) {

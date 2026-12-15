@@ -1,14 +1,12 @@
 //! Download execution, cancellation, and result reporting.
 
 use std::{
-    collections::HashMap,
-    hash::BuildHasher,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::Receiver,
     },
-    time::SystemTime,
+    thread::{scope, spawn},
 };
 
 use {
@@ -20,104 +18,164 @@ use {
 };
 
 use crate::{
+    api_service::ApiServiceHandle,
     app_error::AppError::{self, Api, Download},
     audio_quality::Quality,
     download::{
         destination::album_output_dir,
         progress::{
-            DownloadEvent::{self, Completed, Failed, Progress, Started},
+            DownloadCommand::{self, Finished},
+            DownloadEvent::{self, Completed, Failed, Progress},
             DownloadItem::{self, Album, Artist, Playlist, Track},
-            DownloadStatus::{
-                self, Active, Cancelled, Completed as StatusCompleted, Failed as ItemFailed,
-            },
             DownloadTask,
         },
     },
 };
 
-/// Executes an enqueued download inline on the calling worker thread.
+/// Pool of per-download cancellation flags, sized to the manager's
+/// concurrency limit so every running download can claim one slot.
+static CANCEL_SLOTS: [CancelSlot; MAX_CANCEL_SLOTS] =
+    [CancelSlot::new(), CancelSlot::new(), CancelSlot::new()];
+
+/// Maximum concurrent downloads (mirrors the manager's limit).
+const MAX_CANCEL_SLOTS: usize = 3;
+
+/// Flag for downloads that could not claim a slot; never set.
+static UNUSED_FLAG: AtomicBool = AtomicBool::new(false);
+
+/// One downloadable slot: a claim bit plus the flag handed to the API.
+struct CancelSlot {
+    /// Whether an executor currently owns this slot.
+    claimed: AtomicBool,
+    /// Cancellation flag checked by the cancellable API calls.
+    flag: AtomicBool,
+}
+
+impl CancelSlot {
+    /// Creates an unclaimed slot with a clear flag.
+    const fn new() -> Self {
+        Self {
+            claimed: AtomicBool::new(false),
+            flag: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Claims the first free cancel slot, returning its index.
+fn claim_cancel_slot() -> usize {
+    for (index, slot) in CANCEL_SLOTS.iter().enumerate() {
+        if !slot.claimed.swap(true, Relaxed) {
+            return index;
+        }
+    }
+    println!("WARN: no free cancel slot; download will not respond to cancel");
+    usize::MAX
+}
+
+/// Releases a claimed slot, clearing its flag for the next download.
+fn release_cancel_slot(index: usize) {
+    if let Some(slot) = CANCEL_SLOTS.get(index) {
+        slot.flag.store(false, Relaxed);
+        slot.claimed.store(false, Relaxed);
+    }
+}
+
+/// Returns the flag handed to the cancellable API for a claimed slot.
+fn slot_flag(index: usize) -> &'static AtomicBool {
+    CANCEL_SLOTS
+        .get(index)
+        .map_or(&UNUSED_FLAG, |slot| &slot.flag)
+}
+
+/// Spawns a detached executor thread for one download.
 ///
-/// Skips tasks already marked `Cancelled`.
-pub fn handle_enqueued_download<S, R>(
+/// A scoped forwarder translates manager cancel messages into the
+/// pooled `&'static AtomicBool` the cancellable API expects.
+pub fn spawn_download(
+    api_service: ApiServiceHandle,
+    task: DownloadTask,
+    evt_sender: Sender<DownloadEvent>,
+    cmd_sender: Sender<DownloadCommand>,
+    cancel_receiver: Receiver<()>,
+) {
+    drop(spawn(move || {
+        run_download(
+            &api_service,
+            task,
+            &evt_sender,
+            &cmd_sender,
+            cancel_receiver,
+        );
+    }));
+}
+
+/// Runs one download to completion, then releases its cancel slot.
+fn run_download(
+    api_service: &ApiServiceHandle,
+    task: DownloadTask,
     evt_sender: &Sender<DownloadEvent>,
-    api_service: &Arc<Mutex<QobuzApiService>>,
-    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    signals: &Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
-    task: &DownloadTask,
-) where
-    S: BuildHasher + Send + Sync + 'static,
-    R: BuildHasher + Send + Sync + 'static,
-{
+    cmd_sender: &Sender<DownloadCommand>,
+    cancel_receiver: Receiver<()>,
+) {
+    let slot = claim_cancel_slot();
+    let cancel = slot_flag(slot);
     let task_id = task.id;
+    scope(|scope| {
+        drop(scope.spawn(move || match cancel_receiver.recv() {
+            Ok(()) => {
+                println!("cancel requested for download {task_id}");
+                cancel.store(true, Relaxed);
+            }
+            Err(error) => println!("cancel channel closed for download {task_id}: {error}"),
+        }));
+        let progress_evt_sender = evt_sender.clone();
+        let progress_callback = move |items_completed: u32, total_items: u32| {
+            send_event(
+                &progress_evt_sender,
+                Progress {
+                    id: task_id,
+                    items_completed,
+                    total_items: Some(total_items),
+                },
+            );
+        };
 
-    {
-        let map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        if map.get(&task_id).is_some_and(|t| t.status == Cancelled) {
-            return;
+        let result = if cancel.load(Relaxed) {
+            Err(Download {
+                message: "Download cancelled".to_string(),
+                cancelled: true,
+            })
+        } else {
+            execute_download(
+                api_service,
+                task.item,
+                task.quality,
+                task.output_dir,
+                cancel,
+                progress_callback,
+            )
+        };
+
+        match result {
+            Ok(path) => {
+                let display = path.display();
+                println!("Download completed id={task_id} path={display}");
+                send_event(evt_sender, Completed { id: task_id });
+            }
+            Err(err) if is_cancelled_error(&err) => {
+                println!("Download aborted due to cancellation id={task_id} error={err}");
+            }
+            Err(err) => {
+                eprintln!("ERROR: Download failed id={task_id} error={err}");
+                report_download_error(&err, task_id, evt_sender);
+            }
         }
-    }
 
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut guard = signals.lock().unwrap_or_else(PoisonError::into_inner);
-        drop(guard.insert(task_id, Arc::clone(&cancel_flag)));
-    }
-    {
-        let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        drop(map.insert(task_id, task.clone()));
-    }
-
-    if let Err(err) = evt_sender.send_blocking(Started { id: task_id }) {
-        eprintln!("ERROR: Failed to send download started event error={err}");
-    }
-
-    {
-        let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(t) = map.get_mut(&task_id) {
-            t.status = Active;
+        if let Err(err) = cmd_sender.send_blocking(Finished { id: task_id }) {
+            eprintln!("ERROR: Failed to report download finish error={err}");
         }
-    }
-
-    let evt_sender_clone = evt_sender.clone();
-    let tasks_clone = Arc::clone(tasks);
-    let progress_callback = move |items_completed: u32, total_items: u32| {
-        if let Err(err) = evt_sender_clone.send_blocking(Progress {
-            id: task_id,
-            items_completed,
-            total_items: Some(total_items),
-        }) {
-            eprintln!("ERROR: Failed to send progress event error={err}");
-        }
-        let mut map = tasks_clone.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(t) = map.get_mut(&task_id) {
-            t.progress.items_completed = items_completed;
-            t.progress.total_items = Some(total_items);
-        }
-    };
-
-    let result = if cancel_flag.load(Relaxed) {
-        Err(Download {
-            message: "Download cancelled".to_string(),
-            cancelled: true,
-        })
-    } else {
-        execute_download(
-            api_service,
-            &task.item,
-            task.quality,
-            task.output_dir.as_path(),
-            cancel_flag,
-            progress_callback,
-        )
-    };
-
-    drop(
-        signals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&task_id),
-    );
-    handle_download_result(evt_sender, tasks, task_id, result);
+    });
+    release_cancel_slot(slot);
 }
 
 /// Sends a download event, logging any error if the receiver was dropped.
@@ -125,68 +183,6 @@ fn send_event(evt_sender: &Sender<DownloadEvent>, event: DownloadEvent) {
     if let Err(err) = evt_sender.send_blocking(event) {
         eprintln!("ERROR: Failed to send download event error={err}");
     }
-}
-
-/// Updates task state and sends the appropriate event for a completed/failed download.
-fn handle_download_result<S>(
-    evt_sender: &Sender<DownloadEvent>,
-    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    task_id: u64,
-    result: Result<PathBuf, AppError>,
-) where
-    S: BuildHasher,
-{
-    match result {
-        Ok(path) => {
-            let display = path.display();
-            println!("Download completed id={task_id} path={display}");
-            finish_task(tasks, task_id, StatusCompleted, false);
-            send_event(evt_sender, Completed { id: task_id });
-        }
-        Err(err) => {
-            let err_str = err.to_string();
-            if is_cancelled_error(&err) {
-                println!("Download aborted due to cancellation id={task_id} error={err_str}");
-                mark_download_failed(tasks, task_id);
-                return;
-            }
-            eprintln!("ERROR: Download failed id={task_id} error={err_str}");
-            mark_download_failed(tasks, task_id);
-            send_event(
-                evt_sender,
-                Failed {
-                    id: task_id,
-                    error: err_str,
-                },
-            );
-        }
-    }
-}
-
-/// Marks a task with a terminal status; optionally preserves an existing Cancelled status.
-pub fn finish_task<S>(
-    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    id: u64,
-    status: DownloadStatus,
-    preserve_cancelled: bool,
-) where
-    S: BuildHasher,
-{
-    let mut map = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(task) = map.get_mut(&id) {
-        if !preserve_cancelled || task.status != Cancelled {
-            task.status = status;
-        }
-        task.completed_at = Some(SystemTime::now());
-    }
-}
-
-/// Marks a download task as failed in the tasks map, preserving Cancelled status.
-fn mark_download_failed<S>(tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>, task_id: u64)
-where
-    S: BuildHasher,
-{
-    finish_task(tasks, task_id, ItemFailed, true);
 }
 
 /// Checks if an error is a cancellation error.
@@ -198,56 +194,28 @@ const fn is_cancelled_error(err: &AppError) -> bool {
     }
 }
 
-/// Handles a cancel command by setting the cancellation signal and marking the task as cancelled.
-pub fn handle_cancel<S, R>(
-    evt_sender: &Sender<DownloadEvent>,
-    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
-    signals: &Arc<Mutex<HashMap<u64, Arc<AtomicBool>, R>>>,
-    id: u64,
-) where
-    S: BuildHasher,
-    R: BuildHasher,
-{
-    println!("Download cancelled id={id}");
-
-    if let Some(flag) = signals
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&id)
-    {
-        flag.store(true, Relaxed);
-    }
-    finish_task(tasks, id, Cancelled, false);
+/// Reports a failed download as a `Failed` event.
+fn report_download_error(err: &AppError, task_id: u64, evt_sender: &Sender<DownloadEvent>) {
     send_event(
         evt_sender,
         Failed {
-            id,
-            error: "Download cancelled by user".to_string(),
+            id: task_id,
+            error: err.to_string(),
         },
     );
 }
 
-/// Executes a single download using the API service.
-///
-/// # Arguments
-///
-/// * `api_service` - API service reference
-/// * `item` - Download item to fetch
-/// * `quality` - Audio format ID for download
-/// * `output_dir` - Output directory for downloaded files
-/// * `cancel` - Cancellation flag checked during download
-/// * `progress_callback` - Called after each item in batch downloads (`items_completed`,
-///   `total_items`)
+/// Executes a single download through the API service actor.
 ///
 /// # Errors
 ///
-/// Returns `AppError` if API metadata fetch, track download, or cancellation fails.
+/// Returns `AppError` if the download or cancellation fails.
 fn execute_download<F>(
-    api_service: &Arc<Mutex<QobuzApiService>>,
-    item: &DownloadItem,
+    api_service: &ApiServiceHandle,
+    item: DownloadItem,
     quality: Quality,
-    output_dir: &Path,
-    cancel: Arc<AtomicBool>,
+    output_dir: PathBuf,
+    cancel: &'static AtomicBool,
     progress_callback: F,
 ) -> Result<PathBuf, AppError>
 where
@@ -255,84 +223,111 @@ where
 {
     let format_id: i32 = quality.into();
 
-    {
-        let mut api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
-        match item {
-            Album {
-                album_id,
-                title,
-                artist,
-                ..
-            } => {
-                let album = api
-                    .get_album(album_id, Some("track_ids"))
-                    .map_err(AppError::from)?;
-                let track_ids = album.track_ids.unwrap_or_default();
-                let album_dir = album_output_dir(output_dir, artist, title, quality);
-                download_album_tracks(
-                    &mut api,
-                    &track_ids,
+    api_service.run(move |api| {
+        run_download_with_api(
+            api,
+            &item,
+            quality,
+            format_id,
+            &output_dir,
+            cancel,
+            &progress_callback,
+        )
+    })?
+}
+
+/// Runs one download with direct API access on the actor thread.
+///
+/// # Errors
+///
+/// Returns `AppError` if API metadata fetch, track download, or cancellation fails.
+fn run_download_with_api<F>(
+    api: &mut QobuzApiService,
+    item: &DownloadItem,
+    quality: Quality,
+    format_id: i32,
+    output_dir: &Path,
+    cancel: &AtomicBool,
+    progress_callback: &F,
+) -> Result<PathBuf, AppError>
+where
+    F: Fn(u32, u32),
+{
+    match item {
+        Album {
+            album_id,
+            title,
+            artist,
+            ..
+        } => {
+            let album = api
+                .get_album(album_id, Some("track_ids"))
+                .map_err(AppError::from)?;
+            let track_ids = album.track_ids.unwrap_or_default();
+            let album_dir = album_output_dir(output_dir, artist, title, quality);
+            download_album_tracks(
+                api,
+                &track_ids,
+                format_id,
+                &album_dir,
+                cancel,
+                progress_callback,
+            )
+        }
+        Artist { artist_id, .. } => {
+            let paths = api
+                .download_artist_cancellable(
+                    *artist_id,
                     format_id,
-                    &album_dir,
-                    cancel.as_ref(),
-                    &progress_callback,
-                )
-            }
-            Artist { artist_id, .. } => {
-                let paths = api
-                    .download_artist_cancellable(
-                        *artist_id,
-                        format_id,
-                        output_dir,
-                        Some(&MetadataConfig::default()),
-                        None,
-                        Some(cancel),
-                    )
-                    .map_err(AppError::from)?;
-                paths.into_iter().next().ok_or_else(|| Download {
-                    message: "No tracks downloaded for artist".to_string(),
-                    cancelled: false,
-                })
-            }
-            Playlist { playlist_id, .. } => {
-                let paths = api
-                    .download_playlist_cancellable(
-                        playlist_id,
-                        format_id,
-                        output_dir,
-                        Some(&MetadataConfig::default()),
-                        Some(cancel),
-                    )
-                    .map_err(AppError::from)?;
-                paths.into_iter().next().ok_or_else(|| Download {
-                    message: "No tracks downloaded".to_string(),
-                    cancelled: false,
-                })
-            }
-            Track { track_id, .. } => {
-                let track = api.get_track(*track_id).map_err(AppError::from)?;
-                let album = track.album.as_ref();
-                let from_album = album
-                    .and_then(|a| a.artist.as_ref())
-                    .and_then(|ar| ar.name.as_deref());
-                let performer = track.performer.as_ref().and_then(|p| p.name.as_deref());
-                let artist_name = from_album.or(performer).unwrap_or("Unknown Artist");
-                let album_title = album
-                    .and_then(|a| a.title.as_deref())
-                    .unwrap_or("Unknown Album");
-                let artist_dir = sanitize_filename(artist_name);
-                let track_dir = output_dir
-                    .join(&artist_dir)
-                    .join(sanitize_filename(album_title));
-                api.download_track_cancellable(
-                    *track_id,
-                    format_id,
-                    &track_dir,
+                    output_dir,
                     Some(&MetadataConfig::default()),
-                    Some(cancel.as_ref()),
+                    None,
+                    Some(cancel),
                 )
-                .map_err(AppError::from)
-            }
+                .map_err(AppError::from)?;
+            paths.into_iter().next().ok_or_else(|| Download {
+                message: "No tracks downloaded for artist".to_string(),
+                cancelled: false,
+            })
+        }
+        Playlist { playlist_id, .. } => {
+            let paths = api
+                .download_playlist_cancellable(
+                    playlist_id,
+                    format_id,
+                    output_dir,
+                    Some(&MetadataConfig::default()),
+                    Some(cancel),
+                )
+                .map_err(AppError::from)?;
+            paths.into_iter().next().ok_or_else(|| Download {
+                message: "No tracks downloaded".to_string(),
+                cancelled: false,
+            })
+        }
+        Track { track_id, .. } => {
+            let track = api.get_track(*track_id).map_err(AppError::from)?;
+            let album = track.album.as_ref();
+            let from_album = album
+                .and_then(|a| a.artist.as_ref())
+                .and_then(|ar| ar.name.as_deref());
+            let performer = track.performer.as_ref().and_then(|p| p.name.as_deref());
+            let artist_name = from_album.or(performer).unwrap_or("Unknown Artist");
+            let album_title = album
+                .and_then(|a| a.title.as_deref())
+                .unwrap_or("Unknown Album");
+            let artist_dir = sanitize_filename(artist_name);
+            let track_dir = output_dir
+                .join(&artist_dir)
+                .join(sanitize_filename(album_title));
+            api.download_track_cancellable(
+                *track_id,
+                format_id,
+                &track_dir,
+                Some(&MetadataConfig::default()),
+                Some(cancel),
+            )
+            .map_err(AppError::from)
         }
     }
 }

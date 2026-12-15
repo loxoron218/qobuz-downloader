@@ -11,7 +11,7 @@ use std::{
     fmt::{Debug, Formatter, Result},
     hint::black_box,
     sync::{
-        Arc, Mutex, PoisonError,
+        Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64},
     },
 };
@@ -32,10 +32,10 @@ use {
         },
     },
     num_traits::AsPrimitive,
-    qobuz_api::api::service_state::QobuzApiService,
 };
 
 use crate::{
+    api_service::ApiServiceHandle,
     browse::{BrowseEvent, browse_album, browse_artist, browse_playlist},
     cover_art::cache::CoverArtCache,
     download::progress::DownloadCommand,
@@ -103,7 +103,7 @@ pub struct SearchCtx {
     /// Results list box.
     list_box: ListBox,
     /// Search result items vector.
-    items: Arc<Mutex<Vec<SearchResultItem>>>,
+    items: &'static Mutex<Vec<SearchResultItem>>,
     /// Cover art texture cache.
     cover_art_cache: CoverArtCache,
     /// Channel sender for loaded cover art textures.
@@ -113,15 +113,13 @@ pub struct SearchCtx {
     /// Toast overlay for search feedback.
     toast_overlay: ToastOverlay,
     /// Whether a search is currently in progress.
-    is_loading: Arc<AtomicBool>,
+    is_loading: &'static AtomicBool,
     /// User settings for default quality and output directory.
-    settings: Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
     /// Channel sender for download commands.
     cmd_sender: Sender<DownloadCommand>,
     /// Shared API client for fetching artist/playlist details.
-    api_service: Arc<Mutex<QobuzApiService>>,
-    /// Current search scope.
-    scope: Arc<Mutex<SearchScope>>,
+    api_service: ApiServiceHandle,
     /// Scope selector dropdown for category navigation.
     scope_selector: DropDown,
 }
@@ -210,8 +208,6 @@ pub struct SearchWidgets {
     pub search_entry: SearchEntry,
     /// Scope selector dropdown for category navigation.
     scope_selector: DropDown,
-    /// Current search scope.
-    scope: Arc<Mutex<SearchScope>>,
     /// Header bar for custom back button.
     header_bar: HeaderBar,
 }
@@ -222,11 +218,10 @@ impl SearchWidgets {
         let key_controller = EventControllerKey::new();
         let nav_view = navigation_view.clone();
         let scope_selector = self.scope_selector.clone();
-        let scope = Arc::clone(&self.scope);
 
         key_controller.set_propagation_phase(Capture);
         let key_pressed = key_controller.connect_key_pressed(move |_, key, _, _| {
-            handle_key_pressed(key, &scope, &nav_view, &scope_selector)
+            handle_key_pressed(key, &nav_view, &scope_selector)
         });
         for _ in [black_box(key_pressed)] {}
 
@@ -240,10 +235,9 @@ impl SearchWidgets {
         back_button.update_property(&[Label("Back")]);
 
         let nav_view_clone = navigation_view.clone();
-        let back_scope = Arc::clone(&self.scope);
         let back_selector = self.scope_selector.clone();
         let back_clicked = back_button.connect_clicked(move |_| {
-            handle_back_clicked(&back_scope, &nav_view_clone, &back_selector);
+            handle_back_clicked(&nav_view_clone, &back_selector);
         });
         for _ in [black_box(back_clicked)] {}
 
@@ -254,19 +248,19 @@ impl SearchWidgets {
 /// Sets up double-click gesture handler to browse detail views.
 fn setup_results_activation(
     list_box: &ListBox,
-    items: &Arc<Mutex<Vec<SearchResultItem>>>,
-    api_service: &Arc<Mutex<QobuzApiService>>,
+    items: &'static Mutex<Vec<SearchResultItem>>,
+    api_service: &ApiServiceHandle,
     browse_sender: Sender<BrowseEvent>,
     toast_overlay: &ToastOverlay,
 ) {
     let list_box_owned = list_box.clone();
-    let items_for_gesture = Arc::clone(items);
-    let api_for_gesture = Arc::clone(api_service);
+    let items_for_gesture = items;
+    let api_for_gesture = api_service.clone();
     let sender_for_gesture = browse_sender.clone();
     let toast_for_gesture = toast_overlay.clone();
     let gesture = GestureClick::new();
     gesture.set_button(1);
-    let last_nav_ms: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+    let last_nav_ms = AtomicU64::new(0);
     let gesture_pressed = gesture.connect_pressed(move |_, n_press, _, y| {
         if n_press != 2 {
             return;
@@ -292,19 +286,19 @@ fn setup_results_activation(
                 let toast = Toast::new("Opening album…");
                 toast.set_timeout(2);
                 toast_for_gesture.add_toast(toast);
-                browse_album(Arc::clone(&api_for_gesture), id, sender_for_gesture.clone());
+                browse_album(api_for_gesture.clone(), id, sender_for_gesture.clone());
             }
             Artist(id) => {
                 let toast = Toast::new("Opening artist…");
                 toast.set_timeout(2);
                 toast_for_gesture.add_toast(toast);
-                browse_artist(Arc::clone(&api_for_gesture), id, sender_for_gesture.clone());
+                browse_artist(api_for_gesture.clone(), id, sender_for_gesture.clone());
             }
             Playlist(id) => {
                 let toast = Toast::new("Opening playlist…");
                 toast.set_timeout(2);
                 toast_for_gesture.add_toast(toast);
-                browse_playlist(Arc::clone(&api_for_gesture), id, sender_for_gesture.clone());
+                browse_playlist(api_for_gesture.clone(), id, sender_for_gesture.clone());
             }
         }
     });
@@ -312,8 +306,8 @@ fn setup_results_activation(
     list_box.add_controller(gesture);
 
     let list_box_for_key = list_box.clone();
-    let items_for_key = Arc::clone(items);
-    let api_for_key = Arc::clone(api_service);
+    let items_for_key = items;
+    let api_for_key = api_service.clone();
     let browse_for_key = browse_sender;
     let toast_for_key = toast_overlay.clone();
     let key_controller = EventControllerKey::new();
@@ -340,19 +334,19 @@ fn setup_results_activation(
                 let toast = Toast::new("Opening album…");
                 toast.set_timeout(2);
                 toast_for_key.add_toast(toast);
-                browse_album(Arc::clone(&api_for_key), id, browse_for_key.clone());
+                browse_album(api_for_key.clone(), id, browse_for_key.clone());
             }
             Artist(id) => {
                 let toast = Toast::new("Opening artist…");
                 toast.set_timeout(2);
                 toast_for_key.add_toast(toast);
-                browse_artist(Arc::clone(&api_for_key), id, browse_for_key.clone());
+                browse_artist(api_for_key.clone(), id, browse_for_key.clone());
             }
             Playlist(id) => {
                 let toast = Toast::new("Opening playlist…");
                 toast.set_timeout(2);
                 toast_for_key.add_toast(toast);
-                browse_playlist(Arc::clone(&api_for_key), id, browse_for_key.clone());
+                browse_playlist(api_for_key.clone(), id, browse_for_key.clone());
             }
         }
         Proceed

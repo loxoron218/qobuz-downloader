@@ -1,5 +1,6 @@
 //! Qobuz Download GUI application.
 
+pub mod api_service;
 pub mod app;
 pub mod app_error;
 pub mod audio_quality;

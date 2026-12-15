@@ -1,6 +1,6 @@
 //! Login form UI for Qobuz authentication.
 
-use std::{hint::black_box, sync::Arc};
+use std::hint::black_box;
 
 use {
     async_channel::Sender,
@@ -311,7 +311,7 @@ fn connect_toggle_handlers(
 /// * `sender` - Channel sender for auth events
 /// * `widgets` - Cloneable references to all login UI widgets
 fn connect_submit_handler(state: &AppState, sender: Sender<AuthEvent>, widgets: &LoginWidgets) {
-    let api_service = Arc::clone(&state.api_service);
+    let api_service = state.api_service.clone();
     let LoginWidgets {
         email_row,
         password_row,

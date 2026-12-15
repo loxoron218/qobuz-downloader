@@ -2,12 +2,7 @@
 //!
 //! Builds queue rows and binds task data to their widgets.
 
-use std::{
-    collections::HashMap,
-    hash::BuildHasher,
-    hint::black_box,
-    sync::{Arc, Mutex},
-};
+use std::{hint::black_box, time::SystemTime};
 
 use {
     async_channel::Sender,
@@ -32,7 +27,6 @@ use {
 use crate::{
     browse::detail_stage::exhibit::spawn_cover_load,
     download::{
-        manager::execution::finish_task,
         monitor::{
             RowContext, clone_row_context,
             row_commands::{refresh_model_item, send_cancel_command},
@@ -51,18 +45,14 @@ use crate::{
 };
 
 /// Sets up the `SignalListItemFactory` for download queue items.
-pub fn setup_download_queue_factory<S>(
-    cmd_sender: &Arc<Sender<DownloadCommand>>,
-    tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>,
+#[must_use]
+pub fn setup_download_queue_factory(
+    cmd_sender: &Sender<DownloadCommand>,
     model: &ListStore,
-) -> SignalListItemFactory
-where
-    S: BuildHasher + 'static,
-{
+) -> SignalListItemFactory {
     let factory = SignalListItemFactory::new();
     let ctx = RowContext {
-        cmd_sender: Arc::clone(cmd_sender),
-        tasks: Arc::clone(tasks),
+        cmd_sender: cmd_sender.clone(),
         model: model.clone(),
     };
     let setup_handler = factory.connect_setup({
@@ -82,10 +72,7 @@ where
 }
 
 /// Creates the widget structure for a single download queue row and registers it.
-fn setup_download_row<S>(list_item_obj: &Object, ctx: &RowContext<S>)
-where
-    S: BuildHasher + 'static,
-{
+fn setup_download_row(list_item_obj: &Object, ctx: &RowContext) {
     let Some(list_item) = list_item_obj.downcast_ref::<ListItem>() else {
         return;
     };
@@ -252,10 +239,7 @@ fn bind_download_row(list_item_obj: &Object) {
 
 /// Wires the cancel button to send a `Cancel` command and update the UI immediately.
 /// The task ID is read from the row's currently bound item.
-fn wire_cancel_button<S>(button: &Button, list_item: &ListItem, ctx: &RowContext<S>)
-where
-    S: BuildHasher + 'static,
-{
+fn wire_cancel_button(button: &Button, list_item: &ListItem, ctx: &RowContext) {
     let ctx = clone_row_context(ctx);
     let list_item = list_item.clone();
 
@@ -266,21 +250,17 @@ where
         let Ok(boxed) = item.downcast::<BoxedAnyObject>() else {
             return;
         };
-        let data = boxed.borrow::<DownloadRowData>();
-        let id = data.task.id;
+        let (id, snapshot) = {
+            let data = boxed.borrow::<DownloadRowData>();
+            let mut snapshot = data.task.clone();
+            snapshot.status = Cancelled;
+            snapshot.completed_at = Some(SystemTime::now());
+            (data.task.id, snapshot)
+        };
         send_cancel_command(&ctx.cmd_sender, Cancel { id });
-        mark_task_cancelled(&ctx.tasks, id);
-        refresh_model_item(&ctx.model, id, &ctx.tasks);
+        refresh_model_item(&ctx.model, id, &snapshot);
     });
     for _ in [black_box(cancel_handler)] {}
-}
-
-/// Marks a task as cancelled in the tasks map.
-fn mark_task_cancelled<S>(tasks: &Arc<Mutex<HashMap<u64, DownloadTask, S>>>, id: u64)
-where
-    S: BuildHasher,
-{
-    finish_task(tasks, id, Cancelled, false);
 }
 
 /// Updates the status label text based on the download task state.

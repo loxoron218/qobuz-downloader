@@ -1,9 +1,6 @@
 //! Metadata retrieval and download enqueueing for the dashboard.
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::path::PathBuf;
 
 use {
     async_channel::{Sender, bounded},
@@ -15,6 +12,7 @@ use {
 };
 
 use crate::{
+    api_service::ApiServiceHandle,
     audio_quality::Quality,
     browse::detail_stage::exhibit::resolve_thumbnail_url,
     dashboard::url_parse::ParsedUrl::{self, Album, Playlist, Track},
@@ -141,24 +139,24 @@ pub fn create_persistent_toast(message: &str, overlay: &ToastOverlay) -> Toast {
 
 /// Fetches metadata via `spawn_blocking`, then enqueues the download on the main context.
 pub fn fetch_and_enqueue(
-    api_service: &Arc<Mutex<QobuzApiService>>,
+    api_service: &ApiServiceHandle,
     parsed: ParsedUrl,
     quality: Quality,
     output_dir: PathBuf,
     ctx: DownloadCtx,
 ) {
     let (tx, rx) = bounded::<Option<FetchedMeta>>(1);
-    let api_service = Arc::clone(api_service);
+    let api_service = api_service.clone();
     let parsed_spawn = parsed.clone();
 
     drop(spawn_blocking(move || {
-        let api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
-        let meta = match &parsed_spawn {
-            Album(id) => fetch_album_meta(&api, id),
-            Track(id) => fetch_track_meta(&api, id.parse::<i32>().unwrap_or(0)),
-            Playlist(id) => fetch_playlist_meta(&api, id),
-        };
-        drop(api);
+        let meta = api_service
+            .run(move |api| match &parsed_spawn {
+                Album(id) => fetch_album_meta(api, id),
+                Track(id) => fetch_track_meta(api, id.parse::<i32>().unwrap_or(0)),
+                Playlist(id) => fetch_playlist_meta(api, id),
+            })
+            .unwrap_or(None);
         if let Err(e) = tx.send_blocking(meta) {
             eprintln!("ERROR: Failed to send fetched metadata error={e}");
         }

@@ -1,6 +1,6 @@
 //! Playlist detail view UI.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use {
     async_channel::Sender,
@@ -44,7 +44,7 @@ use crate::{
 /// Root toolbar view.
 pub fn build(
     playlist: &Playlist,
-    settings: Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
     cmd_sender: Sender<DownloadCommand>,
 ) -> ToolbarView {
     let name = playlist.name.as_deref().unwrap_or("Playlist");
@@ -134,7 +134,7 @@ fn wire_download_button(
     button: &Button,
     quality_dropdown: &DropDown,
     playlist: &Playlist,
-    settings: Arc<Mutex<AppSettings>>,
+    settings: &'static Mutex<AppSettings>,
     cmd_sender: Sender<DownloadCommand>,
     toast_overlay: &ToastOverlay,
 ) {

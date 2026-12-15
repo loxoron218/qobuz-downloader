@@ -1,16 +1,15 @@
 //! Session management for authentication.
 
-use std::sync::{Arc, Mutex, PoisonError};
-
 use {
     keyring::{
         StoredCredentials::{self, EmailPassword, Token},
         load, store,
     },
-    qobuz_api::api::service_state::QobuzApiService,
+    qobuz_api::{api::service_state::QobuzApiService, errors::QobuzApiError},
 };
 
 use crate::{
+    api_service::ApiServiceHandle,
     app_error::AppError::{self, NotAuthenticated},
     auth::keyring,
 };
@@ -51,7 +50,7 @@ pub enum AuthState {
 ///
 /// # Arguments
 ///
-/// * `api_service` - Shared API service to authenticate with
+/// * `api_service` - Handle to the API service actor
 /// * `email` - Qobuz account email
 /// * `password` - Qobuz account password
 ///
@@ -63,18 +62,19 @@ pub enum AuthState {
 ///
 /// Returns `AppError` if keyring storage or API login fails.
 pub fn perform_login(
-    api_service: &Arc<Mutex<QobuzApiService>>,
-    email: &str,
-    password: &str,
+    api_service: &ApiServiceHandle,
+    email: String,
+    password: String,
 ) -> Result<String, AppError> {
     store(&EmailPassword {
-        email: email.to_string(),
-        password: password.to_string(),
+        email: email.clone(),
+        password: password.clone(),
     })?;
-    let mut api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
-    api.login(email, password)?;
-    let user_id = extract_user_id(&api);
-    drop(api);
+    let result: Result<String, QobuzApiError> = api_service.run(move |api| {
+        api.login(&email, &password)?;
+        Ok(extract_user_id(api))
+    })?;
+    let user_id = result?;
     println!("Login successful user_id={user_id}");
     Ok(user_id)
 }
@@ -85,7 +85,7 @@ pub fn perform_login(
 ///
 /// # Arguments
 ///
-/// * `api_service` - Shared API service to authenticate with
+/// * `api_service` - Handle to the API service actor
 /// * `user_id` - Qobuz user ID
 /// * `auth_token` - User authentication token
 ///
@@ -97,19 +97,21 @@ pub fn perform_login(
 ///
 /// Returns `AppError` if keyring storage or API login fails.
 pub fn perform_token_login(
-    api_service: &Arc<Mutex<QobuzApiService>>,
-    user_id: &str,
-    auth_token: &str,
+    api_service: &ApiServiceHandle,
+    user_id: String,
+    auth_token: String,
 ) -> Result<String, AppError> {
     store(&Token {
-        user_id: user_id.to_string(),
-        auth_token: auth_token.to_string(),
+        user_id: user_id.clone(),
+        auth_token: auth_token.clone(),
     })?;
-    let mut api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
-    api.login_with_token(user_id, auth_token)?;
-    drop(api);
+    let result: Result<String, QobuzApiError> = api_service.run(move |api| {
+        api.login_with_token(&user_id, &auth_token)?;
+        Ok(user_id)
+    })?;
+    let user_id = result?;
     println!("Token login successful user_id={user_id}");
-    Ok(user_id.to_string())
+    Ok(user_id)
 }
 
 /// Attempts silent login using stored keyring credentials.
@@ -118,7 +120,7 @@ pub fn perform_token_login(
 ///
 /// # Arguments
 ///
-/// * `api_service` - Shared API service to authenticate with
+/// * `api_service` - Handle to the API service actor
 ///
 /// # Returns
 ///
@@ -127,11 +129,9 @@ pub fn perform_token_login(
 /// # Errors
 ///
 /// Returns `AppError` if no credentials are stored or login fails.
-pub fn perform_keyring_login(
-    api_service: &Arc<Mutex<QobuzApiService>>,
-) -> Result<String, AppError> {
+pub fn perform_keyring_login(api_service: &ApiServiceHandle) -> Result<String, AppError> {
     let creds = load()?.ok_or(NotAuthenticated)?;
-    let user_id = authenticate_with_credentials(api_service, &creds)?;
+    let user_id = authenticate_with_credentials(api_service, creds)?;
     println!("Keyring login successful user_id={user_id}");
     Ok(user_id)
 }
@@ -146,24 +146,22 @@ pub fn perform_keyring_login(
 ///
 /// Returns `AppError` if API login with the stored credentials fails.
 fn authenticate_with_credentials(
-    api_service: &Arc<Mutex<QobuzApiService>>,
-    creds: &StoredCredentials,
+    api_service: &ApiServiceHandle,
+    creds: StoredCredentials,
 ) -> Result<String, AppError> {
-    let mut api = api_service.lock().unwrap_or_else(PoisonError::into_inner);
     match creds {
-        EmailPassword { email, password } => {
-            api.login(email, password)?;
-        }
+        EmailPassword { email, password } => api_service.run(move |api| {
+            api.login(&email, &password)?;
+            Ok(extract_user_id(api))
+        })?,
         Token {
             user_id,
             auth_token,
-        } => {
-            api.login_with_token(user_id, auth_token)?;
-        }
+        } => api_service.run(move |api| {
+            api.login_with_token(&user_id, &auth_token)?;
+            Ok(user_id)
+        })?,
     }
-    let user_id = extract_user_id(&api);
-    drop(api);
-    Ok(user_id)
 }
 
 /// Extracts a user ID from the API service.
