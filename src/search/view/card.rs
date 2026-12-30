@@ -221,8 +221,8 @@ fn enqueue_from_settings(
         (s.default_quality, s.download_directory.clone())
     };
     let task = DownloadTask::new(item.clone(), quality, output_dir);
-    if let Err(err) = cmd_sender.send_blocking(Enqueue { task }) {
-        eprintln!("WARN: Failed to enqueue download error={err}");
+    if let Err(err) = cmd_sender.send_blocking(Enqueue { task: task.into() }) {
+        eprintln!("ERROR: Failed to enqueue download error={err}");
     }
 }
 

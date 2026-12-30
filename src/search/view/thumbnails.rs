@@ -92,7 +92,7 @@ fn send_fetched_url(
 ) {
     let url = fetch_cover_url(api_service, id, is_artist);
     if tx.send_blocking((idx, url)).is_err() {
-        eprintln!("WARN: Failed to send cover URL to channel id={id}");
+        eprintln!("ERROR: Failed to send cover URL to channel id={id}");
     }
 }
 
@@ -233,14 +233,14 @@ fn fetch_artist_cover_url(api_service: &ApiServiceHandle, id: &str) -> Option<St
     let artist_id = match id.parse::<i32>() {
         Ok(id) => id,
         Err(e) => {
-            eprintln!("WARN: Failed to parse artist ID for cover URL error={e} id={id}");
+            eprintln!("ERROR: Failed to parse artist ID for cover URL error={e} id={id}");
             return None;
         }
     };
     let result = api_service.run(move |api| match api.get_artist(artist_id, None) {
         Ok(a) => Ok(resolve_thumbnail_url(a.image.as_ref())),
         Err(e) => {
-            eprintln!("WARN: Failed to fetch artist for cover URL error={e} artist_id={artist_id}");
+            eprintln!("ERROR: Failed to fetch artist cover URL error={e} artist_id={artist_id}");
             Err(e)
         }
     });
@@ -256,7 +256,7 @@ fn fetch_playlist_cover_url(api_service: &ApiServiceHandle, id: &str) -> Option<
     let result = api_service.run(move |api| match api.get_playlist(&id_owned, None) {
         Ok(p) => Ok(p.best_image_url(false)),
         Err(e) => {
-            eprintln!("WARN: Failed to fetch playlist cover URL error={e} playlist_id={id_owned}");
+            eprintln!("ERROR: Failed to fetch playlist cover URL error={e} playlist_id={id_owned}");
             Err(e)
         }
     });
@@ -278,14 +278,14 @@ fn handle_texture(url: &str, texture: Option<Texture>, pictures: &[Picture]) {
 /// Logs a texture-forward send failure if the channel is closed.
 pub fn log_texture_send_error(result: Result<(), SendError<TextureEvent>>) {
     if let Err(e) = result {
-        eprintln!("WARN: Failed to forward texture load event error={e}");
+        eprintln!("ERROR: Failed to forward texture load event error={e}");
     }
 }
 
 /// Registers a picture for a cover URL, logging send failures.
 fn register_cover_texture(sender: &Sender<TextureEvent>, url: String, picture: Picture) {
     if let Err(e) = sender.send_blocking(Register { url, picture }) {
-        eprintln!("WARN: Failed to register cover texture error={e}");
+        eprintln!("ERROR: Failed to register cover texture error={e}");
     }
 }
 

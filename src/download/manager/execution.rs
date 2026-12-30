@@ -68,7 +68,7 @@ fn claim_cancel_slot() -> usize {
             return index;
         }
     }
-    println!("WARN: no free cancel slot; download will not respond to cancel");
+    eprintln!("WARN: no free cancel slot; download will not respond to cancel");
     usize::MAX
 }
 
@@ -126,7 +126,7 @@ fn run_download(
                 println!("cancel requested for download {task_id}");
                 cancel.store(true, Relaxed);
             }
-            Err(error) => println!("cancel channel closed for download {task_id}: {error}"),
+            Err(err) => println!("cancel channel closed for download {task_id}: {err}"),
         }));
         let progress_evt_sender = evt_sender.clone();
         let progress_callback = move |items_completed: u32, total_items: u32| {
@@ -163,7 +163,7 @@ fn run_download(
                 send_event(evt_sender, Completed { id: task_id });
             }
             Err(err) if is_cancelled_error(&err) => {
-                println!("Download aborted due to cancellation id={task_id} error={err}");
+                println!("Download aborted due to cancellation id={task_id}: {err}");
             }
             Err(err) => {
                 eprintln!("ERROR: Download failed id={task_id} error={err}");

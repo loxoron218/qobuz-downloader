@@ -266,7 +266,7 @@ fn save_preferences_from_dialog(
         settings.download_directory.display()
     );
     if let Err(err) = save_settings(&settings) {
-        eprintln!("WARN: Failed to save preferences error={err}");
+        eprintln!("ERROR: Failed to save preferences error={err}");
     }
     drop(settings);
 }
@@ -278,7 +278,7 @@ fn perform_logout(
     on_logout: &dyn Fn(),
 ) {
     if let Err(err) = delete() {
-        eprintln!("WARN: Failed to delete keyring credentials error={err}");
+        eprintln!("ERROR: Failed to delete keyring credentials error={err}");
     }
     {
         let mut guard = auth_state.lock().unwrap_or_else(PoisonError::into_inner);

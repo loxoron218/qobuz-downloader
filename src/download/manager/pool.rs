@@ -56,6 +56,7 @@ fn manager_loop(
     while let Ok(cmd) = cmd_receiver.recv_blocking() {
         match cmd {
             Enqueue { task } => {
+                let task = *task;
                 let id = task.id;
                 drop(tasks.insert(id, task.clone()));
                 pending.push_back(task);
@@ -114,7 +115,7 @@ fn promote(
             evt_sender,
             Started {
                 id,
-                task: task.clone(),
+                task: Box::new(task.clone()),
             },
         );
         let (cancel_sender, cancel_receiver) = channel::<()>();
@@ -142,7 +143,7 @@ fn handle_cancel(
     if let Some(sender) = active.get(&id)
         && sender.send(()).is_err()
     {
-        println!("WARN: cancel signal for download {id} had no receiver");
+        eprintln!("WARN: cancel signal for download {id} had no receiver");
     }
     pending.retain(|task| task.id != id);
 

@@ -24,7 +24,7 @@ pub enum DownloadCommand {
     /// Add a download task to the queue.
     Enqueue {
         /// The task to enqueue.
-        task: DownloadTask,
+        task: Box<DownloadTask>,
     },
     /// Internal: an executor thread finished; frees a concurrency slot.
     Finished {
@@ -60,7 +60,7 @@ pub enum DownloadEvent {
         /// Task ID.
         id: u64,
         /// Snapshot of the task that started.
-        task: DownloadTask,
+        task: Box<DownloadTask>,
     },
     /// Download progress update (for batch downloads).
     Progress {

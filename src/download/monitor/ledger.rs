@@ -189,9 +189,9 @@ fn handle_event(
 ) {
     match event {
         Started { id, task } => {
-            drop(tasks.insert(*id, task.clone()));
+            drop(tasks.insert(*id, task.as_ref().clone()));
             let row = DownloadRowData {
-                task: task.clone(),
+                task: task.as_ref().clone(),
                 texture: None,
             };
             model.append(&BoxedAnyObject::new(row));

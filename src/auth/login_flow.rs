@@ -49,14 +49,14 @@ pub fn handle_email_login(
         let event = match result {
             Ok(user_id) => Authenticated { user_id },
             Err(err) => {
-                eprintln!("WARN: Login failed error={err}");
+                eprintln!("ERROR: Login failed error={err}");
                 AuthenticationFailed {
                     error: format!("{err}"),
                 }
             }
         };
         if let Err(err) = sender.send_blocking(event) {
-            eprintln!("WARN: Failed to send auth event, receiver likely dropped error={err}");
+            eprintln!("ERROR: Failed to send auth event, receiver likely dropped error={err}");
         }
     }));
 }
@@ -91,14 +91,14 @@ pub fn handle_token_login(
         let event = match result {
             Ok(user_id) => Authenticated { user_id },
             Err(err) => {
-                eprintln!("WARN: Token login failed error={err}");
+                eprintln!("ERROR: Token login failed error={err}");
                 AuthenticationFailed {
                     error: format!("{err}"),
                 }
             }
         };
         if let Err(err) = sender.send_blocking(event) {
-            eprintln!("WARN: Failed to send auth event, receiver likely dropped error={err}");
+            eprintln!("ERROR: Failed to send auth event, receiver likely dropped error={err}");
         }
     }));
 }

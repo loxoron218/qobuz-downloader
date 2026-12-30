@@ -72,7 +72,7 @@ pub enum SearchEvent {
         /// The original query string.
         query: String,
         /// The search results.
-        result: SearchResult,
+        result: Box<SearchResult>,
     },
 }
 
@@ -192,7 +192,10 @@ fn search_result_to_event(result: Result<SearchResult, AppError>, query: String)
     match result {
         Ok(result) => {
             println!("Search completed query={query}");
-            Results { query, result }
+            Results {
+                query,
+                result: Box::new(result),
+            }
         }
         Err(err) => {
             eprintln!("ERROR: Search failed error={err} query={query}");

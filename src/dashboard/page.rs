@@ -91,7 +91,7 @@ fn update_saved_quality(settings: &'static Mutex<AppSettings>, quality: Quality)
 fn save_current_settings(settings: &'static Mutex<AppSettings>) {
     let guard = settings.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(err) = save_settings(&guard) {
-        eprintln!("WARN: Failed to save settings error={err}");
+        eprintln!("ERROR: Failed to save settings error={err}");
     }
 }
 

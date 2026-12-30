@@ -55,7 +55,7 @@ pub enum BrowseEvent {
 /// Sends a browse event over the channel and logs a warning on failure.
 fn send_event(sender: &Sender<BrowseEvent>, event: BrowseEvent) {
     if let Err(e) = sender.send_blocking(event) {
-        eprintln!("WARN: Failed to send browse event error={e}");
+        eprintln!("ERROR: Failed to send browse event error={e}");
     }
 }
 
@@ -187,7 +187,7 @@ fn load_artist(api: &QobuzApiService, artist_id: i32, sender: &Sender<BrowseEven
             .map(|a| *a)
             .collect::<Vec<_>>(),
         Err(e) => {
-            eprintln!("WARN: Failed to fetch artist releases artist_id={artist_id} error={e}");
+            eprintln!("ERROR: Failed to fetch artist releases artist_id={artist_id} error={e}");
             Vec::new()
         }
     };

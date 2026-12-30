@@ -321,7 +321,7 @@ pub const fn quality_from_index(index: u32) -> Quality {
 /// * `cmd_sender` - Channel the enqueue command is sent on.
 /// * `task` - Download task to enqueue.
 pub fn send_enqueue(cmd_sender: &Sender<DownloadCommand>, task: DownloadTask) {
-    if let Err(e) = cmd_sender.send_blocking(Enqueue { task }) {
+    if let Err(e) = cmd_sender.send_blocking(Enqueue { task: task.into() }) {
         eprintln!("ERROR: Failed to enqueue download task error={e}");
     }
 }

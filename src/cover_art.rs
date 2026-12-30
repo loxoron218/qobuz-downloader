@@ -14,7 +14,7 @@ pub fn bytes_to_texture(bytes: Vec<u8>) -> Option<Texture> {
     match Texture::from_bytes(&Bytes::from_owned(bytes)) {
         Ok(texture) => Some(texture),
         Err(e) => {
-            eprintln!("WARN: Failed to convert bytes to texture error={e}");
+            eprintln!("ERROR: Failed to convert bytes to texture error={e}");
             None
         }
     }
@@ -29,7 +29,7 @@ pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
     let rt = match Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("WARN: Failed to create tokio runtime for cover fetch error={e} url={url}");
+            eprintln!("ERROR: Failed to create tokio runtime for cover fetch error={e} url={url}");
             return None;
         }
     };
@@ -37,14 +37,14 @@ pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
         let response = match get(url).await {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("WARN: Failed to fetch image error={e} url={url}");
+                eprintln!("ERROR: Failed to fetch image error={e} url={url}");
                 return None;
             }
         };
         match response.bytes().await {
             Ok(b) => Some(b.to_vec()),
             Err(e) => {
-                eprintln!("WARN: Failed to read image bytes error={e} url={url}");
+                eprintln!("ERROR: Failed to read image bytes error={e} url={url}");
                 None
             }
         }

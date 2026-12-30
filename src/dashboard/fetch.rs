@@ -51,7 +51,7 @@ fn fetch_album_meta(api: &QobuzApiService, album_id: &str) -> Option<FetchedMeta
     let album = match api.get_album(album_id, None) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("WARN: Failed to fetch album metadata error={e} album_id={album_id}");
+            eprintln!("ERROR: Failed to fetch album metadata error={e} album_id={album_id}");
             return None;
         }
     };
@@ -79,7 +79,7 @@ fn fetch_track_meta(api: &QobuzApiService, track_id: i32) -> Option<FetchedMeta>
     let track = match api.get_track(track_id) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("WARN: Failed to fetch track metadata error={e} track_id={track_id}");
+            eprintln!("ERROR: Failed to fetch track metadata error={e} track_id={track_id}");
             return None;
         }
     };
@@ -107,7 +107,7 @@ fn fetch_playlist_meta(api: &QobuzApiService, playlist_id: &str) -> Option<Fetch
     let playlist = match api.get_playlist(playlist_id, Some("tracks")) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("WARN: Playlist metadata fetch failed error={e} playlist_id={playlist_id}");
+            eprintln!("ERROR: Playlist metadata fetch failed error={e} playlist_id={playlist_id}");
             return None;
         }
     };
@@ -176,8 +176,14 @@ pub fn fetch_and_enqueue(
 
         let item = build_download_item(&parsed, &meta);
         let task = DownloadTask::new(item, quality, output_dir);
-        if let Err(err) = ctx.cmd_sender.send(Enqueue { task }).await {
-            eprintln!("WARN: Failed to enqueue dashboard download error={err}");
+        if let Err(err) = ctx
+            .cmd_sender
+            .send(Enqueue {
+                task: Box::new(task),
+            })
+            .await
+        {
+            eprintln!("ERROR: Failed to enqueue dashboard download error={err}");
         }
     }));
 }

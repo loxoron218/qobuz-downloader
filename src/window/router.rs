@@ -132,14 +132,14 @@ pub fn attempt_keyring_login(state: &AppState, sender: &Sender<AuthEvent>) {
                 Authenticated { user_id }
             }
             Err(err) => {
-                println!("No stored credentials or keyring login failed error={err}");
+                println!("No stored credentials; keyring login unavailable: {err}");
                 AuthenticationFailed {
                     error: String::new(),
                 }
             }
         };
         if let Err(err) = sender.send_blocking(event) {
-            eprintln!("WARN: Failed to send auth event, receiver likely dropped error={err}");
+            eprintln!("ERROR: Failed to send auth event, receiver likely dropped error={err}");
         }
     }));
 }

@@ -80,7 +80,7 @@ fn load_and_cache_texture(
             .insert(url.clone(), texture.clone()),
     );
     if let Err(err) = sender.send_blocking((url, texture)) {
-        eprintln!("WARN: Failed to send cover art result error={err}");
+        eprintln!("ERROR: Failed to send cover art result error={err}");
     }
 }
 

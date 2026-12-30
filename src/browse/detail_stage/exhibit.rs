@@ -200,6 +200,6 @@ fn fetch_cover_art_blocking(url: &str, tx: &Sender<Vec<u8>>) {
         return;
     };
     if tx.send_blocking(bytes).is_err() {
-        eprintln!("WARN: Failed to send image bytes to channel url={url}");
+        eprintln!("ERROR: Failed to send image bytes to channel url={url}");
     }
 }

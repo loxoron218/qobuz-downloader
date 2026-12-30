@@ -46,7 +46,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
     ) {
         Ok(re) => re,
         Err(e) => {
-            eprintln!("WARN: Failed to compile playlist regex error={e}");
+            eprintln!("ERROR: Failed to compile playlist regex error={e}");
             return None;
         }
     };
@@ -55,7 +55,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
         match Regex::new("https?:\x2F\x2F(?:play\\.|open\\.)?qobuz\\.com/album/([a-zA-Z0-9-]+)") {
             Ok(re) => re,
             Err(e) => {
-                eprintln!("WARN: Failed to compile album play regex error={e}");
+                eprintln!("ERROR: Failed to compile album play regex error={e}");
                 return None;
             }
         };
@@ -63,7 +63,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
         match Regex::new("https?:\x2F\x2F(?:play\\.|open\\.)?qobuz\\.com/track/([a-zA-Z0-9-]+)") {
             Ok(re) => re,
             Err(e) => {
-                eprintln!("WARN: Failed to compile track play regex error={e}");
+                eprintln!("ERROR: Failed to compile track play regex error={e}");
                 return None;
             }
         };
@@ -73,7 +73,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
     ) {
         Ok(re) => re,
         Err(e) => {
-            eprintln!("WARN: Failed to compile old album regex error={e}");
+            eprintln!("ERROR: Failed to compile old album regex error={e}");
             return None;
         }
     };
@@ -82,7 +82,7 @@ fn parse_qobuz_url(input: &str) -> Option<ParsedUrl> {
     ) {
         Ok(re) => re,
         Err(e) => {
-            eprintln!("WARN: Failed to compile old track regex error={e}");
+            eprintln!("ERROR: Failed to compile old track regex error={e}");
             return None;
         }
     };
