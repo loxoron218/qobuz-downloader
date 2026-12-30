@@ -22,12 +22,12 @@ oo7 = { version = "0.7.3", default-features = false, features = [
     "openssl_crypto",
     "tokio",
 ] }
-qobuz-api = { version = "4.0.0", default-features = false }
+qobuz-api = { version = "4.0.0", path = "../qobuz-api", default-features = false }
 regex = { version = "1.13.2", default-features = false }
-reqwest = { version = "0.13.5", default-features = false }
+reqwest = { version = "0.13.6", default-features = false }
 serde = { version = "1.0.230", default-features = false }
 serde_json = { version = "1.0.157", default-features = false }
-tokio = { version = "1.54.2", default-features = false }
+tokio = { version = "1.55.1", default-features = false }
 
 [lints.cargo]
 non_kebab_case_features = "deny"
